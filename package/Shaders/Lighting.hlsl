@@ -985,6 +985,11 @@ bool UseSkylightingShadowVisibility()
 #		define ANISOTROPIC_ALPHA
 #	endif
 
+#	if defined(FABRIC_OIL_SHEEN) && !(defined(LOD) || defined(SKIN) || defined(HAIR) || defined(EYE) || defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS) || defined(DEPTH_WRITE_DECALS))
+#		include "FabricOilSheen/FabricOilSheen.hlsli"
+#		define FABRIC_OIL_SHEEN_MESH
+#	endif
+
 #	if defined(CS_SKIN)
 #		include "Skin/Skin.hlsli"
 #	endif
@@ -2065,6 +2070,22 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	float3 oilFiberT = float3(1.0, 0.0, 0.0);
+	float3 oilFiberB = float3(0.0, 1.0, 0.0);
+	float2 oilSpecAAVar = 0.0.xx;
+	float3 oilSpecularColor = 0.0.xxx;
+	bool oilSheenHandledAlpha = false;
+	[branch] if (FabricOilSheen::IsEnabled()) {
+		FabricOilSheen::ApplySurfaceBase(baseColor.xyz, worldNormal.xyz, vertexNormal.xyz, viewDirection, baseColor.w);
+#		if defined(SKINNED) || !defined(MODELSPACENORMALS)
+		FabricOilSheen::BuildFiberFrame(worldNormal.xyz, tbnTr[0], oilFiberT, oilFiberB, oilSpecAAVar);
+#		else
+		FabricOilSheen::BuildFiberFrame(worldNormal.xyz, float3(1.0, 0.0, 0.0), oilFiberT, oilFiberB, oilSpecAAVar);
+#		endif
+	}
+#	endif
+
 	MaterialProperties material = (MaterialProperties)0;
 
 	material.F0 = 0;
@@ -2623,6 +2644,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	lightsDiffuseColor += dirLightOutput.diffuse;
 	lightsSpecularColor += dirLightOutput.specular;
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	[branch] if (FabricOilSheen::IsEnabled()) {
+		oilSpecularColor += FabricOilSheen::EvaluateDirectSpecular(worldNormal.xyz, oilFiberT, oilFiberB, oilSpecAAVar, viewDirection, DirLightDirection, dirLightColor, dirDetailedShadow, baseColor.w);
+	}
+#	endif
 #	if defined(TRUE_PBR)
 	coatLightsDiffuseColor += dirLightOutput.coatDiffuse;
 #		if defined(LOD_LAND_BLEND)
@@ -2688,6 +2714,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 		lightsDiffuseColor += pointLightOutput.diffuse;
 		lightsSpecularColor += pointLightOutput.specular;
+#			if defined(FABRIC_OIL_SHEEN_MESH)
+		[branch] if (FabricOilSheen::IsEnabled()) {
+			oilSpecularColor += FabricOilSheen::EvaluatePointSpecular(worldNormal.xyz, oilFiberT, oilFiberB, oilSpecAAVar, viewDirection, normalizedLightDirection, lightColor, lightShadow, baseColor.w);
+		}
+#			endif
 #			if defined(TRUE_PBR)
 		coatLightsDiffuseColor += pointLightOutput.coatDiffuse;
 #			endif
@@ -2818,6 +2849,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 		lightsDiffuseColor += pointLightOutput.diffuse;
 		lightsSpecularColor += pointLightOutput.specular;
+#			if defined(FABRIC_OIL_SHEEN_MESH)
+		[branch] if (FabricOilSheen::IsEnabled()) {
+			oilSpecularColor += FabricOilSheen::EvaluatePointSpecular(worldNormal.xyz, oilFiberT, oilFiberB, oilSpecAAVar, viewDirection, normalizedLightDirection, lightColor, lightShadow, baseColor.w);
+		}
+#			endif
 #			if defined(TRUE_PBR)
 		coatLightsDiffuseColor += pointLightOutput.coatDiffuse;
 #			endif
@@ -3101,6 +3137,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	indirectLobeWeights.diffuse *= Color::PBRLightingScale;
 #	endif
 
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	[branch] if (FabricOilSheen::IsEnabled()) {
+		specularColor = specularColor * (max(FabricOilSheen::GetEnvironmentGain(), 0.0) * 0.25) + oilSpecularColor;
+		specularColor += FabricOilSheen::EvaluateAmbientSheen(worldNormal.xyz, oilFiberT, oilFiberB, viewDirection, directionalAmbientColor, baseColor.w);
+		indirectLobeWeights.specular *= max(FabricOilSheen::GetEnvironmentGain(), 0.0) * 0.35;
+	}
+#	endif
+
 	float3 outputAlbedo = indirectLobeWeights.diffuse * vertexColor.xyz;
 
 	directionalAmbientColor *= outputAlbedo;
@@ -3290,6 +3334,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if defined(ANISOTROPIC_ALPHA)
 	// Uniform alpha material settings
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	[branch] if (FabricOilSheen::IsEnabled()) {
+		if (alpha >= 0.004 && alpha < 0.999) {
+			alpha = FabricOilSheen::ComputeGrazingAlpha(alpha, worldNormal.xyz, viewDirection);
+			oilSheenHandledAlpha = true;
+		}
+	}
+#	endif
+
 	uint AlphaMaterialModel = ExtendedTranslucency::GetMaterialModelFromDescriptor(Permutation::ExtraFeatureDescriptor);
 	float AlphaMaterialReduction = 0.f;
 	float AlphaMaterialSoftness = 0.f;
@@ -3302,7 +3355,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		AlphaMaterialStrength = SharedData::extendedTranslucencySettings.Strength;
 	}
 
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	[branch] if (!oilSheenHandledAlpha && ExtendedTranslucency::IsValidMaterial(AlphaMaterialModel))
+#	else
 	[branch] if (ExtendedTranslucency::IsValidMaterial(AlphaMaterialModel))
+#	endif
 	{
 		if (alpha >= 0.0156862754 && alpha < 1.0) {
 			float originalAlpha = alpha;
@@ -3350,6 +3407,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	else
 	psout.Diffuse.xyz = color.xyz;
 #	endif  // defined(LIGHT_LIMIT_FIX)
+
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	[branch] if (FabricOilSheen::IsHighlighted()) {
+		FabricOilSheen::ApplyHighlightOverlay(psout.Diffuse.xyz);
+	}
+#	endif
 
 #	if defined(DEFERRED)
 	psout.MotionVectors.xy = screenMotionVector.xy;

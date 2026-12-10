@@ -180,6 +180,7 @@ file_common_defines:
             - SSGI
             - EXTENDED_MATERIALS
             - EXTENDED_TRANSLUCENCY
+            - FABRIC_OIL_SHEEN
         VSHADER:
             - TERRAIN_SHADOWS
             - CS_HAIR

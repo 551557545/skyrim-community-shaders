@@ -19,6 +19,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/FabricOilSheen.h"
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
@@ -179,6 +180,9 @@ void State::Draw()
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
 		}
+
+		if (globals::features::fabricOilSheen.loaded)
+			globals::features::fabricOilSheen.SetShaderResources();
 
 		if (currentShader && updateShader) {
 			if (currentShader->shaderType.get() == RE::BSShader::Type::Utility) {
