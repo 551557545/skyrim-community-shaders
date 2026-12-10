@@ -17,12 +17,18 @@ if NOT "%~2" == "" (
 echo Running build preset %preset% (configure preset %configpreset%)
 if "%preset%" == "ALL" echo TIP: use 'BuildDevFast.bat' for fast warm iteration (Ninja, no LTO, no packaging)
 
-rem Ninja presets need cl.exe on PATH; bootstrap the VS x64 environment via
-rem vswhere when invoked from a plain shell.
-if NOT "%configpreset%" == "Dev-Fast" goto :skipvsenv
+rem Ninja presets need cl.exe on PATH; VS-generator presets still need
+rem cmake.exe on PATH (VS ships its own under Common7). Bootstrap the VS x64
+rem environment via vswhere whenever either is missing in a plain shell.
+set "NEED_VSENV="
+if NOT "%configpreset%" == "Dev-Fast" goto :checkcmake
 where cl >nul 2>&1
-if NOT ERRORLEVEL 1 goto :skipvsenv
-echo Locating Visual Studio for the Ninja toolchain...
+if ERRORLEVEL 1 set "NEED_VSENV=1"
+:checkcmake
+where cmake >nul 2>&1
+if ERRORLEVEL 1 set "NEED_VSENV=1"
+if NOT defined NEED_VSENV goto :skipvsenv
+echo Locating Visual Studio for the toolchain...
 rem Read vswhere output via a temp file: a for /f backquote command mangles
 rem this quoted path (cmd /c quote-stripping; unquoted "(x86)" breaks parsing).
 set "VSINSTALL="
@@ -44,6 +50,9 @@ if %ERRORLEVEL% NEQ 0 (
     echo ERROR: failed to initialize VS x64 toolchain environment
     exit /b 1
 )
+rem vcvars64 does not add VS's bundled CMake to PATH; VS-generator presets
+rem invoke cmake directly, so make it available before configure/build.
+set "PATH=%VSINSTALL%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%PATH%"
 :skipvsenv
 
 rem Parallelize across projects too (MSBuild /m); Ninja is parallel by default.

@@ -28,7 +28,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	anisotropy,
 	fiberRotationDegrees,
 	nativeSpecular,
-	smoothness,
 	fresnelBaseOpacity,
 	fresnelOpacity,
 	edgeOpacityStrength,
@@ -39,11 +38,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	blackDye,
 	baseGain,
 	normalStrength,
-	specularAA,
-	alphaReflectionPower,
-	alphaReflectionInfl,
-	suppressEmission,
-	highlightAmount);
+	specularAA);
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FabricOilSheen::TargetRule,
@@ -80,7 +75,6 @@ namespace
 		a_preset.anisotropy = Clamp(a_preset.anisotropy, 0.5f, -0.98f, 0.98f);
 		a_preset.fiberRotationDegrees = Clamp(a_preset.fiberRotationDegrees, 0.0f, -360.0f, 360.0f);
 		a_preset.nativeSpecular = Clamp01(a_preset.nativeSpecular, 0.04f);
-		a_preset.smoothness = Clamp01(a_preset.smoothness, 0.5f);
 		a_preset.fresnelBaseOpacity = Clamp01(a_preset.fresnelBaseOpacity, 0.5f);
 		a_preset.fresnelOpacity = Clamp01(a_preset.fresnelOpacity, 0.0f);
 		a_preset.edgeOpacityStrength = Clamp01(a_preset.edgeOpacityStrength, 0.5f);
@@ -92,10 +86,6 @@ namespace
 		a_preset.baseGain = Clamp(a_preset.baseGain, 1.0f, 0.0f, 20.0f);
 		a_preset.normalStrength = Clamp01(a_preset.normalStrength, 0.5f);
 		a_preset.specularAA = Clamp(a_preset.specularAA, 1.0f, 0.0f, 20.0f);
-		a_preset.alphaReflectionPower = Clamp(a_preset.alphaReflectionPower, 1.0f, 0.05f, 20.0f);
-		a_preset.alphaReflectionInfl = Clamp01(a_preset.alphaReflectionInfl, 1.0f);
-		a_preset.suppressEmission = Clamp01(a_preset.suppressEmission, 0.0f);
-		a_preset.highlightAmount = Clamp01(a_preset.highlightAmount, 0.0f);
 	}
 }
 
@@ -143,11 +133,14 @@ FabricOilSheen::CbData FabricOilSheen::MakeCbData(const Preset& a_preset, bool a
 
 	cb.OilSurface = float4(enabled, a_preset.normalStrength, a_preset.baseGain, a_preset.opacityExponent);
 	cb.OilLobes = float4(a_preset.fineWeight, a_preset.fineRoughness, a_preset.broadRoughness, a_preset.anisotropy);
-	cb.OilOptics = float4(a_preset.nativeSpecular, a_preset.smoothness, fiberRotationRad, a_preset.specularGain);
+	// Fixed defaults for params StockingOil keeps out of its UI: Smoothness=0.5,
+	// AlphaReflectionPower=1.0, AlphaReflectionInfl=1.0, SuppressEmission=0.0,
+	// HighlightAmount=0.0.
+	cb.OilOptics = float4(a_preset.nativeSpecular, 0.5f, fiberRotationRad, a_preset.specularGain);
 	cb.OilFinish = float4(a_preset.fineReflectionGain, a_preset.broadReflectionGain, a_preset.blackDye, a_preset.environmentGain);
-	cb.OilFabric = float4(a_preset.alphaReflectionPower, a_preset.alphaReflectionInfl, a_preset.specularAA, a_preset.suppressEmission);
+	cb.OilFabric = float4(1.0f, 1.0f, a_preset.specularAA, 0.0f);
 	cb.OilAngleOpacity = float4(a_preset.edgeOpacityStrength, a_preset.edgeOpacityPower, a_preset.edgeOpacityMaxPath, a_preset.frontOpacityScale);
-	cb.OilOpacityControl = float4(a_preset.fresnelOpacity, a_preset.fresnelBaseOpacity, a_preset.highlightAmount, a_timeSec);
+	cb.OilOpacityControl = float4(a_preset.fresnelOpacity, a_preset.fresnelBaseOpacity, 0.0f, a_timeSec);
 	cb.OilReserved = float4(0.0f, 0.0f, 0.0f, 0.0f);
 	return cb;
 }
@@ -196,17 +189,22 @@ namespace
 			[](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); }) != a_haystack.end();
 	}
 
-	std::string_view GetDiffusePath(RE::BSRenderPass* a_pass)
+	std::string_view GetDiffusePath(RE::BSGeometry* a_geometry)
 	{
-		if (!a_pass || !a_pass->geometry)
+		if (!a_geometry)
 			return {};
-		auto& property = a_pass->geometry->GetGeometryRuntimeData().shaderProperty;
+		auto& property = a_geometry->GetGeometryRuntimeData().shaderProperty;
 		if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
 			return {};
 		auto* lighting = static_cast<RE::BSLightingShaderProperty*>(property.get());
 		auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(lighting->material);
 		const char* path = material && material->textureSet ? material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
 		return path ? path : "";
+	}
+
+	std::string_view GetDiffusePath(RE::BSRenderPass* a_pass)
+	{
+		return a_pass ? GetDiffusePath(a_pass->geometry) : "";
 	}
 
 	bool IsOwnedByPlayer(RE::BSRenderPass* a_pass)
@@ -225,14 +223,51 @@ namespace
 	}
 }
 
-void FabricOilSheen::RefreshEquippedArmors()
+void FabricOilSheen::ScanEquippedArmors()
 {
 	equippedArmors.clear();
+
+	auto* player = RE::PlayerCharacter::GetSingleton();
+	if (!player)
+		return;
+	const auto& biped = player->GetBiped(false);
+	if (!biped)
+		return;
+
+	// Only TESObjectARMO items are garments; the naked body, hair, face and eyes live
+	// in non-armor slots (item == nullptr or a non-armor form), so they are skipped.
+	for (int slot = 0; slot < RE::BIPED_OBJECTS::kTotal; ++slot) {
+		const auto& object = biped->objects[slot];
+		auto* armor = object.item ? object.item->As<RE::TESObjectARMO>() : nullptr;
+		if (!armor)
+			continue;
+
+		ArmorEntry entry;
+		entry.slot = slot;
+		const char* name = armor->GetName();
+		entry.name = name ? name : "";
+		if (object.partClone) {
+			RE::BSVisit::TraverseScenegraphGeometries(object.partClone.get(), [&](RE::BSGeometry* geometry) {
+				if (!geometry)
+					return RE::BSVisit::BSVisitControl::kContinue;
+				ArmorPart part;
+				part.shape = geometry->name.c_str();
+				part.texture = std::string(GetDiffusePath(geometry));
+				entry.parts.push_back(std::move(part));
+				return RE::BSVisit::BSVisitControl::kContinue;
+			});
+		}
+		equippedArmors.push_back(std::move(entry));
+	}
+
+	lastScanFrame = globals::state->frameCount;
+}
+
+void FabricOilSheen::RefreshEquippedArmors()
+{
+	ScanEquippedArmors();
 	PruneMatchCache();
 	lastUploadedPreset = nullptr;
-	// The rule list itself is the source of truth; the equipped-armor cache is only
-	// used by the UI to enumerate candidate parts. Geometry is discovered lazily
-	// in UpdateForPass() and added to the cache there.
 }
 
 const FabricOilSheen::Preset* FabricOilSheen::MatchPreset(RE::BSRenderPass* a_pass) const
@@ -312,8 +347,7 @@ void FabricOilSheen::UpdateForPass(RE::BSRenderPass* a_pass)
 
 	// Only re-upload when the preset actually changes. Consecutive passes over the
 	// same geometry otherwise pay a needless Map/Unmap + 128-byte memcpy.
-	// The debug highlight pulse animates from TimeSec, so it must keep updating.
-	if (preset == lastUploadedPreset && lastUploadedEnabled && preset->highlightAmount <= 0.0f)
+	if (preset == lastUploadedPreset && lastUploadedEnabled)
 		return;
 
 	currentCB = MakeCbData(*preset, true, globals::state->timer);
@@ -352,6 +386,55 @@ void FabricOilSheen::DrawSettings()
 	}
 
 	ImGui::SeparatorText(T(TKEY("sec.garments"), "Garments & Rules"));
+
+	// Auto-refresh the equipped-armor scan so equipping/unequipping while the menu is
+	// open shows up without a manual click. Cheap: only the player's biped is walked.
+	if (globals::state->frameCount - lastScanFrame >= 120) {
+		ScanEquippedArmors();
+	}
+
+	// Detected garments: what the character is currently wearing, with one click to
+	// turn a visible shape/texture into a matching rule.
+	if (ImGui::CollapsingHeader(T(TKEY("sec.detected"), "Detected Garments (equipped)"), ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::SameLine();
+		ImGui::TextDisabled("(%zu)", equippedArmors.size());
+		ImGui::SameLine();
+		if (ImGui::SmallButton(T(TKEY("rescan"), "Rescan"))) {
+			ScanEquippedArmors();
+		}
+		if (equippedArmors.empty()) {
+			ImGui::TextDisabled("%s", T(TKEY("detected_hint"), "Nothing equipped. Switch to 3rd person / tfc to populate."));
+		}
+		for (const auto& entry : equippedArmors) {
+			ImGui::PushID(entry.slot);
+			if (ImGui::TreeNode(entry.name.empty() ? "(unnamed)" : entry.name.c_str())) {
+				int partId = 0;
+				for (const auto& part : entry.parts) {
+					ImGui::PushID(partId++);
+					ImGui::Bullet();
+					ImGui::TextUnformatted(part.shape.empty() ? "(unnamed shape)" : part.shape.c_str());
+					if (!part.texture.empty()) {
+						ImGui::SameLine();
+						ImGui::TextDisabled("- %s", part.texture.c_str());
+					}
+					ImGui::SameLine();
+					if (ImGui::SmallButton(T(TKEY("add_rule"), "Add Rule"))) {
+						TargetRule rule;
+						rule.displayName = part.shape.empty() ? part.texture : part.shape;
+						rule.shapeName = part.shape;
+						rule.diffuseFilter = part.texture;
+						rule.presetName = selected->name;
+						settings.rules.push_back(rule);
+						PruneMatchCache();
+						lastUploadedPreset = nullptr;
+					}
+					ImGui::PopID();
+				}
+				ImGui::TreePop();
+			}
+			ImGui::PopID();
+		}
+	}
 
 	// Left pane: rule list with enable toggles and preset binding.
 	if (ImGui::BeginChild("##FOSRules", ImVec2(ImGui::GetContentRegionAvail().x * 0.45f, 340), ImGuiChildFlags_Borders)) {
@@ -482,7 +565,6 @@ void FabricOilSheen::DrawSettings()
 			ImGui::SliderFloat(T(TKEY("s.anisotropy"), "Anisotropy"), &selected->anisotropy, -0.98f, 0.98f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("s.fiber_rotation"), "Fiber Rotation (degrees)"), &selected->fiberRotationDegrees, -360.0f, 360.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("s.native_specular"), "Native Specular (F0)"), &selected->nativeSpecular, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.smoothness"), "Smoothness"), &selected->smoothness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		}
 		if (ImGui::CollapsingHeader(T(TKEY("sec.alpha"), "Albedo, Normal & Opacity"))) {
 			ImGui::SliderFloat(T(TKEY("s.fresnel_base"), "Fresnel Base Opacity"), &selected->fresnelBaseOpacity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -498,10 +580,6 @@ void FabricOilSheen::DrawSettings()
 			ImGui::SliderFloat(T(TKEY("s.base_gain"), "Base Gain"), &selected->baseGain, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("s.normal_str"), "Normal Strength"), &selected->normalStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("s.spec_aa"), "Specular AA Strength"), &selected->specularAA, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.alpha_refl_pow"), "Alpha Reflection Power"), &selected->alphaReflectionPower, 0.05f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.alpha_refl_infl"), "Alpha Reflection Influence"), &selected->alphaReflectionInfl, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.suppress_emission"), "Suppress Emission"), &selected->suppressEmission, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.highlight"), "Debug Highlight"), &selected->highlightAmount, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		}
 
 		// Editing a preset can change the current-pass CB only on the next draw;
@@ -532,9 +610,7 @@ void FabricOilSheen::GameLoaded()
 
 void FabricOilSheen::GameReset()
 {
-	equippedArmors.clear();
-	PruneMatchCache();
-	lastUploadedPreset = nullptr;
+	RefreshEquippedArmors();
 }
 
 void FabricOilSheen::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)

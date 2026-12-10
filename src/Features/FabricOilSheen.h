@@ -53,7 +53,7 @@ public:
 	// Settings data
 	// ---------------------------------------------------------------------
 
-	/** @brief One oil preset: all 25 tunables plus a display name and debug highlight. */
+	/** @brief One oil preset: all 21 tunables plus a display name. */
 	struct Preset
 	{
 		std::string name = "Default";
@@ -67,7 +67,6 @@ public:
 		float anisotropy = 0.5f;
 		float fiberRotationDegrees = 0.0f;
 		float nativeSpecular = 0.04f;
-		float smoothness = 0.5f;
 		float fresnelBaseOpacity = 0.5f;
 		float fresnelOpacity = 0.0f;
 		float edgeOpacityStrength = 0.5f;
@@ -79,10 +78,6 @@ public:
 		float baseGain = 1.0f;
 		float normalStrength = 0.5f;
 		float specularAA = 1.0f;
-		float alphaReflectionPower = 1.0f;
-		float alphaReflectionInfl = 1.0f;
-		float suppressEmission = 0.0f;
-		float highlightAmount = 0.0f;  // debug: cyan pulse on matched pixels
 	};
 
 	/** @brief A target rule: substring match on shape name and/or diffuse texture path. */
@@ -162,6 +157,9 @@ private:
 	/** @brief Scans equipped player armors and rebuilds the cached rule list. */
 	void RefreshEquippedArmors();
 
+	/** @brief Re-enumerates the player's equipped armors into equippedArmors (no cache pruning). */
+	void ScanEquippedArmors();
+
 	/** @brief Resolves a preset name for a given geometry, using cached matches. */
 	const Preset* MatchPreset(RE::BSRenderPass* a_pass) const;
 
@@ -180,13 +178,21 @@ private:
 	uint32_t matchCacheCalls = 0;
 
 	// Cached names of equipped player armors (shape names / diffuse paths).
+	struct ArmorPart
+	{
+		std::string shape;
+		std::string texture;
+	};
 	struct ArmorEntry
 	{
 		std::string name;
-		std::vector<std::string> shapes;
-		std::vector<std::string> textures;
+		int slot = -1;
+		std::vector<ArmorPart> parts;
 	};
 	std::vector<ArmorEntry> equippedArmors{};
+
+	// Frame of the last equipped-armor rescan (throttles periodic auto-refresh).
+	uint32_t lastScanFrame = 0;
 
 	// Match cache keyed by geometry pointer, invalidated on rule/armor change.
 	mutable std::unordered_map<const void*, const Preset*> matchCache{};
