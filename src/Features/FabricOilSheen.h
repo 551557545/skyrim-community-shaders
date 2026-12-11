@@ -8,6 +8,10 @@
 #include <unordered_map>
 #include <vector>
 
+// C4324: the aligned CbData member pads the struct
+#pragma warning(push)
+#pragma warning(disable: 4324)
+
 /**
  * @brief Per-garment oil sheen / anisotropic specular effect for translucent fabric.
  *
@@ -203,3 +207,5 @@ private:
 	// Match cache keyed by geometry pointer, invalidated on rule/armor change.
 	mutable std::unordered_map<const void*, const Preset*> matchCache{};
 };
+
+#pragma warning(pop)
