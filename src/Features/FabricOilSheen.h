@@ -124,8 +124,8 @@ public:
 	};
 	STATIC_ASSERT_ALIGNAS_16(CbData);
 
-	/** @brief Builds the CbData from a preset. */
-	static CbData MakeCbData(const Preset& a_preset, bool a_enabled, float a_timeSec);
+	/** @brief Builds the CbData from a preset (a_highlight drives the in-game cyan pulse). */
+	static CbData MakeCbData(const Preset& a_preset, bool a_enabled, float a_timeSec, float a_highlight = 0.0f);
 
 	/** @brief Returns the preset with the given name, or nullptr. */
 	const Preset* FindPreset(const std::string& a_name) const;
@@ -171,6 +171,12 @@ private:
 	bool currentEnabled = false;
 	const Preset* lastUploadedPreset = nullptr;
 	bool lastUploadedEnabled = false;
+	bool lastUploadedHighlighted = false;
+
+	// Transient hover-highlight target (not serialized): hovering a garment part in
+	// the UI pulses the matching in-game pixels cyan. Empty = no highlight.
+	std::string hoverShape;
+	std::string hoverDiffuse;
 
 	// Match cache trimming: clear every N SetupGeometry calls so stale geometry
 	// pointers cannot accumulate indefinitely. Re-matching is cheap (few rules).

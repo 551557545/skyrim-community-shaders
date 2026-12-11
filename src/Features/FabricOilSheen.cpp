@@ -125,7 +125,7 @@ const FabricOilSheen::Preset* FabricOilSheen::FindPreset(const std::string& a_na
 	return nullptr;
 }
 
-FabricOilSheen::CbData FabricOilSheen::MakeCbData(const Preset& a_preset, bool a_enabled, float a_timeSec)
+FabricOilSheen::CbData FabricOilSheen::MakeCbData(const Preset& a_preset, bool a_enabled, float a_timeSec, float a_highlight)
 {
 	CbData cb{};
 	const float enabled = a_enabled ? 1.0f : 0.0f;
@@ -134,13 +134,12 @@ FabricOilSheen::CbData FabricOilSheen::MakeCbData(const Preset& a_preset, bool a
 	cb.OilSurface = float4(enabled, a_preset.normalStrength, a_preset.baseGain, a_preset.opacityExponent);
 	cb.OilLobes = float4(a_preset.fineWeight, a_preset.fineRoughness, a_preset.broadRoughness, a_preset.anisotropy);
 	// Fixed defaults for params StockingOil keeps out of its UI: Smoothness=0.5,
-	// AlphaReflectionPower=1.0, AlphaReflectionInfl=1.0, SuppressEmission=0.0,
-	// HighlightAmount=0.0.
+	// AlphaReflectionPower=1.0, AlphaReflectionInfl=1.0, SuppressEmission=0.0.
 	cb.OilOptics = float4(a_preset.nativeSpecular, 0.5f, fiberRotationRad, a_preset.specularGain);
 	cb.OilFinish = float4(a_preset.fineReflectionGain, a_preset.broadReflectionGain, a_preset.blackDye, a_preset.environmentGain);
 	cb.OilFabric = float4(1.0f, 1.0f, a_preset.specularAA, 0.0f);
 	cb.OilAngleOpacity = float4(a_preset.edgeOpacityStrength, a_preset.edgeOpacityPower, a_preset.edgeOpacityMaxPath, a_preset.frontOpacityScale);
-	cb.OilOpacityControl = float4(a_preset.fresnelOpacity, a_preset.fresnelBaseOpacity, 0.0f, a_timeSec);
+	cb.OilOpacityControl = float4(a_preset.fresnelOpacity, a_preset.fresnelBaseOpacity, a_highlight, a_timeSec);
 	cb.OilReserved = float4(0.0f, 0.0f, 0.0f, 0.0f);
 	return cb;
 }
@@ -345,20 +344,41 @@ void FabricOilSheen::UpdateForPass(RE::BSRenderPass* a_pass)
 
 	currentEnabled = true;
 
-	// Only re-upload when the preset actually changes. Consecutive passes over the
-	// same geometry otherwise pay a needless Map/Unmap + 128-byte memcpy.
-	if (preset == lastUploadedPreset && lastUploadedEnabled)
+	// Hover preview: highlight the geometry whose shape/texture matches the part the
+	// mouse is over. Only enabled, matched geometry can be highlighted.
+	const bool highlighted = [&]() {
+		if (hoverShape.empty() && hoverDiffuse.empty())
+			return false;
+		const std::string_view shapeName = a_pass->geometry->name.c_str();
+		if (!hoverShape.empty() && !ContainsIgnoreCase(shapeName, hoverShape))
+			return false;
+		const std::string_view diffuse = GetDiffusePath(a_pass);
+		if (!hoverDiffuse.empty() && !ContainsIgnoreCase(diffuse, hoverDiffuse))
+			return false;
+		return true;
+	}();
+
+	// Re-upload when the preset changes, or whenever the highlight state changes,
+	// or every frame while highlighted (the cyan pulse animates from TimeSec).
+	// Unchanged, non-highlighted passes skip the upload entirely.
+	if (preset == lastUploadedPreset && lastUploadedEnabled && !highlighted && !lastUploadedHighlighted)
 		return;
 
-	currentCB = MakeCbData(*preset, true, globals::state->timer);
+	currentCB = MakeCbData(*preset, true, globals::state->timer, highlighted ? 1.0f : 0.0f);
 	if (oilCB)
 		oilCB->Update(currentCB);
 	lastUploadedPreset = preset;
 	lastUploadedEnabled = true;
+	lastUploadedHighlighted = highlighted;
 }
 
 void FabricOilSheen::DrawSettings()
 {
+	// Hover highlight is transient: reset every frame, then re-set below when the
+	// mouse is over a garment part.
+	hoverShape.clear();
+	hoverDiffuse.clear();
+
 	ImGui::Checkbox(T(TKEY("enabled"), "Enable Fabric Oil Sheen"), &settings.globalEnabled);
 	ImGui::SameLine();
 	ImGui::Checkbox(T(TKEY("player_only"), "Player only (hide NPCs)"), &settings.playerOnlyEffect);
@@ -413,9 +433,15 @@ void FabricOilSheen::DrawSettings()
 					ImGui::PushID(partId++);
 					ImGui::Bullet();
 					ImGui::TextUnformatted(part.shape.empty() ? "(unnamed shape)" : part.shape.c_str());
+					bool partHovered = ImGui::IsItemHovered();
 					if (!part.texture.empty()) {
 						ImGui::SameLine();
 						ImGui::TextDisabled("- %s", part.texture.c_str());
+						partHovered = partHovered || ImGui::IsItemHovered();
+					}
+					if (partHovered) {
+						hoverShape = part.shape;
+						hoverDiffuse = part.texture;
 					}
 					ImGui::SameLine();
 					if (ImGui::SmallButton(T(TKEY("add_rule"), "Add Rule"))) {
@@ -459,9 +485,15 @@ void FabricOilSheen::DrawSettings()
 			if (label.empty())
 				label = "(unnamed)";
 			ImGui::TextUnformatted(label.c_str());
+			bool ruleHovered = ImGui::IsItemHovered();
 			ImGui::TextDisabled("  %s: %s  %s: %s",
 				T(TKEY("field.shape"), "Shape"), rule.shapeName.c_str(),
 				T(TKEY("field.texture"), "Texture"), rule.diffuseFilter.c_str());
+			ruleHovered = ruleHovered || ImGui::IsItemHovered();
+			if (ruleHovered) {
+				hoverShape = rule.shapeName;
+				hoverDiffuse = rule.diffuseFilter;
+			}
 
 			if (ImGui::BeginCombo(T(TKEY("bound_preset"), "Bound Preset"), rule.presetName.c_str())) {
 				for (const auto& preset : settings.presets) {
