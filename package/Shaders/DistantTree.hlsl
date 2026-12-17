@@ -279,6 +279,8 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #			endif
 
+	if (SharedData::ssrtSettings.DiffuseMult > 0)
+		directionalAmbientColor *= SharedData::ssrtSettings.AmbientMult;
 	diffuseColor += directionalAmbientColor;
 
 	psout.Diffuse.xyz = diffuseColor * baseColor.xyz;
@@ -331,6 +333,8 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #			endif
 
+	if (SharedData::ssrtSettings.DiffuseMult > 0)
+		directionalAmbientColor *= SharedData::ssrtSettings.AmbientMult;
 	diffuseColor += directionalAmbientColor;
 
 	float3 color = diffuseColor * baseColor.xyz;

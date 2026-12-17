@@ -7,6 +7,7 @@
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
+Texture2D<float4> SSRTSpecular : register(t28);
 Texture2D<float3> SpecularTexture : register(t0);
 Texture2D<unorm float3> AlbedoTexture : register(t1);
 Texture2D<unorm float3> NormalRoughnessTexture : register(t2);
@@ -25,8 +26,8 @@ Texture2D<float> DepthTexture : register(t4);
 Texture2D<unorm float> DepthTexture : register(t4);
 #endif
 
-#if defined(DYNAMIC_CUBEMAPS)
 Texture2D<float3> ReflectanceTexture : register(t5);
+#if defined(DYNAMIC_CUBEMAPS)
 TextureCube<float3> EnvTexture : register(t6);
 TextureCube<float3> EnvReflectionsTexture : register(t7);
 
@@ -62,6 +63,10 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float NdotV = dot(normal, view);
 	float alpha = roughness * roughness;
 	ao = SpecularOcclusion(saturate(NdotV), alpha, ao);
+	if (SharedData::ssrtSettings.EnableSpecular) {
+		il = 0;
+		return;
+	}
 
 #	if defined(SSGI_SPECULAR)
 	float4 hq_spec = SsgiSpecularTexture[pixCoord];
@@ -308,9 +313,15 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		finalIrradiance += ssgiIlSpecular;
 #	endif
 
+		if (SharedData::ssrtSettings.EnableSpecular) {
+			float3 traced = SSRTSpecular[dispatchID.xy].rgb;
+			finalIrradiance = any(traced > 0) ? traced : finalIrradiance;
+		}
 		color += reflectance * finalIrradiance;
 	}
-
+#else
+	if (SharedData::ssrtSettings.EnableSpecular)
+		color += ReflectanceTexture[dispatchID.xy] * SSRTSpecular[dispatchID.xy].rgb;
 #endif
 
 	color = ColorManagement::LinearToScene(color);

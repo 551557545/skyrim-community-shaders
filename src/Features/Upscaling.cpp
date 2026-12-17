@@ -10,6 +10,7 @@
 #include "Upscaling/DX12SwapChain.h"
 #include "Upscaling/FidelityFX.h"
 #include "Upscaling/Streamline.h"
+#include "Upscaling/RRSession.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
@@ -289,6 +290,52 @@ void Upscaling::DrawSettings()
 			if (settings.sharpnessEnabledDLSS)
 				ImGui::SliderFloat(T(TKEY("sharpness"), "Sharpness"), &settings.sharpnessDLSS, 0.0f, 1.0f, "%.1f");
 
+			{
+				const auto gate = RRSession::Status(*this);
+				bool selected = RRSession::selected.load();
+				ImGui::BeginDisabled(!selected && gate != RRSession::Gate::Ready);
+				const bool zh = I18n::GetSingleton()->GetCurrentLocale() == "zh_CN";
+				if (ImGui::Checkbox(zh ? "光线重构 RR（模型 F，CS 2.0.6 内置）" : "Ray Reconstruction F (CS 2.0.6, integrated)", &selected))
+					RRSession::selected.store(selected);
+				ImGui::EndDisabled();
+				if (auto tooltip = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(zh ? "点击菜单顶部的保存设置，下次启动将沿用此开关。" : "Use Save Settings to keep this selection after restarting.");
+				switch (gate) {
+				case RRSession::Gate::Native:
+					ImGui::TextDisabled("%s", zh ? "DLAA 下暂停光线重构，切回超分档位后恢复。" : "DLAA: RR paused. Choose an upscaling mode to resume.");
+					break;
+				case RRSession::Gate::Failed:
+					ImGui::TextWrapped("%s", zh ? "本次运行中 RR 启动或提交失败，已回退至普通 DLSS。" : "RR failed this session. Using DLSS SR.");
+					break;
+				case RRSession::Gate::Unavailable:
+					ImGui::TextWrapped("%s", zh ? "暂用普通 DLSS。请使用无边框窗口，开启本分支的帧生成并保存后重启。低于 120 Hz 还需强制启用帧生成。RR 需要 RTX 显卡和 DX12 组件。" :
+						"Using DLSS SR. RR requires RTX and the DX12 proxy. Use windowed mode, enable frame generation (force below 120 Hz), save and restart.");
+					break;
+				default:
+					if (selected) {
+						if (streamline.rrActive.load()) {
+							ImGui::TextDisabled("%s", zh ? "光线重构已生效" : "RR active");
+							const auto path = RRSession::pathMs.load();
+							const auto model = RRSession::modelMs.load();
+							if (path > 0 && model > 0)
+								ImGui::TextDisabled(zh ? "RR 全程 %.2f ms，模型 %.2f ms" : "RR path %.2f ms, model %.2f ms", path, model);
+							if (RRSession::limited.load())
+								ImGui::TextDisabled("%s", zh ? "已限制 RR 排队深度" : "RR queue limited");
+							if (ImGui::Button(zh ? "重新初始化 RR" : "Reinitialize RR"))
+								RRSession::rebuild.store(true);
+						} else if (RRSession::waiting.load()) {
+							ImGui::TextWrapped("%s", zh ? "正在等待显卡完成上一批任务，暂用普通 DLSS，完成后自动重试 RR。" :
+								"GPU work pending. Using DLSS SR until RR can safely resume.");
+						} else if (RRSession::prepared.load()) {
+							ImGui::TextDisabled("%s", zh ? "RR 已就绪，等待游戏场景。" : "RR ready, waiting for scene inputs.");
+						} else {
+							ImGui::TextDisabled("%s", zh ? "正在准备光线重构，暂用普通 DLSS。" : "Preparing RR. Using DLSS SR.");
+						}
+					}
+					break;
+				}
+			}
+
 			const char* presets[] = {
 				T(TKEY("dlss_model_preset_default"), "Default"),
 				T(TKEY("dlss_model_preset_j"), "Preset J"),
@@ -479,6 +526,7 @@ void Upscaling::DrawDebugSection()
 void Upscaling::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	RRSession::Save(o_json);
 	auto iniSettingCollection = globals::game::iniPrefSettingCollection;
 	if (iniSettingCollection) {
 		auto setting = iniSettingCollection->GetSetting("bUseTAA:Display");
@@ -491,6 +539,7 @@ void Upscaling::SaveSettings(json& o_json)
 void Upscaling::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	RRSession::Load(o_json);
 
 	// Sanitize loaded settings to ensure enum indices are valid
 	constexpr auto enumCount = 4;  // UpscaleMethod has 4 values: kNONE, kTAA, kFSR, kDLSS
@@ -541,6 +590,7 @@ void Upscaling::LoadSettings(json& o_json)
 
 void Upscaling::RestoreDefaultSettings()
 {
+	RRSession::selected.store(false);
 	settings = {};
 }
 
@@ -1089,6 +1139,8 @@ void Upscaling::SetupResources()
 
 void Upscaling::ClearShaderCache()
 {
+	streamline.rrShader = nullptr;
+	streamline.rrConvert = nullptr;
 	for (int i = 0; i < 4; ++i) {
 		encodeTexturesCS[i] = nullptr;  // com_ptr automatically releases
 	}

@@ -779,6 +779,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (SharedData::iblSettings.EnableIBL)
 		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
 #				endif
+	if (SharedData::ssrtSettings.DiffuseMult > 0)
+		directionalAmbientColor *= SharedData::ssrtSettings.AmbientMult;
 	directColor += indirectLobes.diffuse * directionalAmbientColor;
 	float3 outputAlbedo = indirectLobes.diffuse;
 	directionalAmbientColor *= outputAlbedo;
@@ -1186,6 +1188,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 
 	directionalAmbientColor = ColorManagement::SceneColor::ScaleByLinear(directionalAmbientColor * diffuseLobeWeight, canopyVisibility);
+	if (SharedData::ssrtSettings.DiffuseMult > 0)
+		directionalAmbientColor *= SharedData::ssrtSettings.AmbientMult;
 	diffuseColor += directionalAmbientColor;
 
 #				if defined(SKYLIGHTING)
@@ -1411,6 +1415,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 albedo = baseColor.xyz * vertexColor;
 
+	if (SharedData::ssrtSettings.DiffuseMult > 0)
+		directionalAmbientColor *= SharedData::ssrtSettings.AmbientMult;
 	diffuseColor += directionalAmbientColor;
 
 	diffuseColor *= albedo;

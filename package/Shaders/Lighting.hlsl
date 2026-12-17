@@ -2985,6 +2985,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	// Oil sheen is a separate specular lobe. SSRT replaces only the diffuse ambient.
+	float3 oilAmbient = directionalAmbientColor;
+#	endif
+#	if defined(DEFERRED)
+	if (SharedData::ssrtSettings.DiffuseMult > 0)
+		directionalAmbientColor *= SharedData::ssrtSettings.AmbientMult;
+#	endif
 	float3 reflectionDiffuseColor = diffuseColor + directionalAmbientColor;
 
 #	if defined(TRUE_PBR) && defined(LOD_LAND_BLEND) && !defined(DEFERRED)
@@ -3134,7 +3142,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(FABRIC_OIL_SHEEN_MESH)
 	[branch] if (FabricOilSheen::IsEnabled()) {
 		specularColor = specularColor * (max(FabricOilSheen::GetEnvironmentGain(), 0.0) * 0.25) + oilSpecularColor;
-		specularColor += FabricOilSheen::EvaluateAmbientSheen(worldNormal.xyz, oilFiberT, oilFiberB, viewDirection, directionalAmbientColor, baseColor.w);
+		specularColor += FabricOilSheen::EvaluateAmbientSheen(worldNormal.xyz, oilFiberT, oilFiberB, viewDirection, oilAmbient, baseColor.w);
 		indirectLobeWeights.specular *= max(FabricOilSheen::GetEnvironmentGain(), 0.0) * 0.35;
 	}
 #	endif

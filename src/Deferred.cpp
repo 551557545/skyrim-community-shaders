@@ -15,6 +15,7 @@
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
+#include "Features/ScreenSpaceRayTracing.h"
 #include "Features/Skylighting.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
@@ -353,6 +354,9 @@ void Deferred::DeferredPasses()
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
+	auto& ssrt = globals::features::screenSpaceRayTracing;
+	auto* ssrtProbes = skylighting.loaded && skylighting.texProbeArray ? skylighting.texProbeArray->srv.get() : nullptr;
+	ssrt.Draw(false, ssgi_ao, ssrtProbes);
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -363,6 +367,7 @@ void Deferred::DeferredPasses()
 	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.UpdateCubemap();
+	ssrt.Draw(true, ssgi_ao, ssrtProbes);
 
 	auto& ibl = globals::features::ibl;
 
@@ -383,7 +388,7 @@ void Deferred::DeferredPasses()
 			REX::W32::AsReal(normalRoughness.SRV),                                                // t2  NormalRoughnessTexture
 			REX::W32::AsReal(masks.SRV),                                                          // t3  MasksTexture
 			dynamicCubemaps.loaded ? Util::GetCurrentSceneDepthSRV(false) : nullptr,              // t4  DepthTexture (24/32-bit; HLSL type baked at compile via TERRAIN_BLENDING)
-			dynamicCubemaps.loaded ? REX::W32::AsReal(reflectance.SRV) : nullptr,                 // t5  ReflectanceTexture
+			REX::W32::AsReal(reflectance.SRV),                                                    // t5  ReflectanceTexture (cubemaps and SSRT)
 			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr,             // t6  EnvTexture
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                 // t8  SkylightingProbeArray
@@ -414,6 +419,8 @@ void Deferred::DeferredPasses()
 		context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, ARRAYSIZE(skylightingCoverageSrvs), skylightingCoverageSrvs);
 		globals::features::viewAtmosphere.Bind(true);
+		auto* ssrtView = ssrt.Ready() && ssrt.settings.EnableSpecular && ssrt.lastFrame == globals::state->frameCount ? ssrt.texOutput->srv.get() : nullptr;
+		context->CSSetShaderResources(28, 1, &ssrtView);
 
 		ID3D11UnorderedAccessView* uavs[3]{ REX::W32::AsReal(main.UAV), REX::W32::AsReal(normals.UAV), REX::W32::AsReal(motionVectors.UAV) };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
@@ -434,6 +441,7 @@ void Deferred::DeferredPasses()
 		ID3D11ShaderResourceView* views[21]{};
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 		context->CSSetShaderResources(SKYLIGHTING_COVERAGE_SLOT, 2, views);
+		context->CSSetShaderResources(28, 1, views);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);

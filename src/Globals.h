@@ -21,6 +21,7 @@ struct PhysicalSky;
 struct ProceduralSun;
 struct RainRefraction;
 struct ScreenSpaceGI;
+struct ScreenSpaceRayTracing;
 struct ScreenSpaceShadows;
 struct Skylighting;
 struct TerrainVariation;
@@ -120,6 +121,7 @@ namespace globals
 		extern ProceduralSun proceduralSun;
 		extern RainRefraction rainRefraction;
 		extern ScreenSpaceGI screenSpaceGI;
+		extern ScreenSpaceRayTracing screenSpaceRayTracing;
 		extern ScreenSpaceShadows screenSpaceShadows;
 		extern Skylighting skylighting;
 		extern TerrainVariation terrainVariation;

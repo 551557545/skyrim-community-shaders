@@ -14,10 +14,13 @@
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
+#include <sl_dlss_d.h>
 #include <sl_matrix_helpers.h>
 #include <sl_reflex.h>
 #include <sl_version.h>
 #pragma warning(pop)
+
+namespace RayReconstruction { struct Backend; struct PathTiming; struct Runtime12; }
 
 /** @brief Manages NVIDIA Streamline integration for DLSS upscaling and Reflex latency reduction. */
 class Streamline
@@ -35,6 +38,31 @@ public:
 	bool triedInitialization = false;
 
 	bool featureDLSS = false;
+	bool featureRR = false;
+	std::shared_ptr<RayReconstruction::Runtime12> rrRuntime;
+	std::atomic_bool rrActive{ false };
+	std::atomic_bool rrFailed{ false };
+	winrt::com_ptr<ID3D11ComputeShader> rrShader, rrConvert;
+	winrt::com_ptr<ID3D11ShaderResourceView> rrOutputView;
+	struct RRFrame
+	{
+		sl::float4x4 viewToClip;
+		sl::float4x4 clipToView;
+		uint32_t width{}, height{};
+		float farDepth{}, padding{};
+	} rrFrame;
+	sl::float4x4 rrWorldToView{}, rrViewToWorld{};
+	sl::Constants rrCamera{};
+	bool rrReset = true;
+	std::unique_ptr<ConstantBuffer> rrConstants;
+	std::shared_ptr<RayReconstruction::Backend> rrBackend;
+	std::shared_ptr<RayReconstruction::PathTiming> rrTiming;
+	/** @brief Prepare shared textures on the live DX12 swap-chain device. */
+	bool PrepareRR(const sl::Extent& input, const sl::Extent& output, bool requested);
+	/** @brief Prepare the screen-space guides and run NGX on the same adapter. */
+	bool EvaluateRR(const sl::Extent& input, const sl::Extent& output, ID3D11Resource* destination);
+	/** @brief Release the reconstruction context and its shared resources. */
+	void ReleaseRR();
 	bool featureReflex = false;
 	bool featurePCL = false;
 	bool reflexSupportedOnCurrentAdapter = false;

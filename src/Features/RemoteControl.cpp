@@ -105,11 +105,13 @@ RemoteControl* RemoteControl::GetSingleton()
  */
 void RemoteControl::DataLoaded()
 {
+#ifdef DEVBENCH_BRIDGE_ENABLED
 	// Register the plugin's tools into the devbench host. This component owns the install; it runs at
 	// DataLoaded rather than Load because devbench publishes its cross-plugin interface at
 	// kPostLoad — by DataLoaded it's ready. Inert (logged) when no host is present or the
 	// bridge was built disabled; idempotent on the devbench side (re-registering replaces).
 	DevBenchBridge::Install();
+#endif
 }
 
 bool RemoteControl::IsDevBenchHostPresent()

@@ -640,6 +640,14 @@ namespace SharedData
 		float3 BodyDisplayColor;  // main curtain color in display space
 	};
 
+	struct SSRTSettings
+	{
+		uint EnableSpecular;
+		float SpecularMult;
+		float DiffuseMult;
+		float AmbientMult;
+	};
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -667,6 +675,7 @@ namespace SharedData
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralSunSettings proceduralSunSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
+		SSRTSettings ssrtSettings;
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);
