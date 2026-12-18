@@ -269,6 +269,27 @@ void FabricOilSheen::RefreshEquippedArmors()
 	lastUploadedPreset = nullptr;
 }
 
+bool FabricOilSheen::RuleMatchesEquipped(const TargetRule& a_rule) const
+{
+	// A rule without filters matches every garment, so it has no concrete gear to
+	// look for and stays visible.
+	if (a_rule.shapeName.empty() && a_rule.diffuseFilter.empty())
+		return true;
+
+	// Same substring semantics as MatchPreset(): a non-empty filter must match the
+	// corresponding part field, matching being case-insensitive.
+	for (const auto& entry : equippedArmors) {
+		for (const auto& part : entry.parts) {
+			if (!a_rule.shapeName.empty() && !ContainsIgnoreCase(part.shape, a_rule.shapeName))
+				continue;
+			if (!a_rule.diffuseFilter.empty() && !ContainsIgnoreCase(part.texture, a_rule.diffuseFilter))
+				continue;
+			return true;
+		}
+	}
+	return false;
+}
+
 const FabricOilSheen::Preset* FabricOilSheen::MatchPreset(RE::BSRenderPass* a_pass) const
 {
 	if (!a_pass || !a_pass->geometry || settings.rules.empty())
@@ -466,8 +487,11 @@ void FabricOilSheen::DrawSettings()
 	if (ImGui::BeginChild("##FOSRules", ImVec2(ImGui::GetContentRegionAvail().x * 0.45f, 340), ImGuiChildFlags_Borders)) {
 		static char search[128] = "";
 		ImGui::InputTextWithHint("##FOSSearch", T(TKEY("search_hint"), "Search shape / texture..."), search, sizeof(search));
+		static bool hideUnequipped = true;
+		ImGui::Checkbox(T(TKEY("hide_unequipped"), "Hide unequipped"), &hideUnequipped);
 		const std::string searchLower = Util::ToLower(search);
 
+		int shownRules = 0;
 		for (size_t i = 0; i < settings.rules.size();) {
 			auto& rule = settings.rules[i];
 			if (!searchLower.empty()) {
@@ -477,6 +501,11 @@ void FabricOilSheen::DrawSettings()
 					continue;
 				}
 			}
+			if (hideUnequipped && !RuleMatchesEquipped(rule)) {
+				++i;
+				continue;
+			}
+			++shownRules;
 
 			ImGui::PushID(static_cast<int>(i));
 			ImGui::Checkbox("##FOSRuleEnabled", &rule.enabled);
@@ -517,6 +546,9 @@ void FabricOilSheen::DrawSettings()
 			ImGui::PopID();
 			++i;
 		}
+
+		if (shownRules == 0 && !settings.rules.empty())
+			ImGui::TextDisabled("%s", T(TKEY("no_visible_rules"), "No rules match currently equipped gear."));
 
 		if (ImGui::Button(T(TKEY("add_rule"), "Add Rule"))) {
 			TargetRule rule;

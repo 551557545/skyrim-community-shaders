@@ -167,6 +167,9 @@ private:
 	/** @brief Resolves a preset name for a given geometry, using cached matches. */
 	const Preset* MatchPreset(RE::BSRenderPass* a_pass) const;
 
+	/** @brief True when the rule matches any currently equipped player armor part. */
+	bool RuleMatchesEquipped(const TargetRule& a_rule) const;
+
 	// Two preallocated buffers: the disabled one is uploaded once and never touched
 	// again, so passes without a matching preset only pay for a pointer swap.
 	std::unique_ptr<ConstantBuffer> oilCB = nullptr;
