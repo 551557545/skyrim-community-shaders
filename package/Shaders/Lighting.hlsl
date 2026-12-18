@@ -2078,8 +2078,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float2 oilSpecAAVar = 0.0.xx;
 	float3 oilSpecularColor = 0.0.xxx;
 	bool oilSheenHandledAlpha = false;
+	float4 oilWeaveParams = 0.0;
+	float oilWeaveAo = 0.0;
 	[branch] if (FabricOilSheen::IsEnabled()) {
-		FabricOilSheen::ApplySurfaceBase(baseColor.xyz, worldNormal.xyz, vertexNormal.xyz, viewDirection, baseColor.w);
+		oilWeaveParams = FabricOilSheen::SampleWeaveParams();
+#		if defined(SKINNED) || !defined(MODELSPACENORMALS)
+		const float3 oilRawTangent = tbnTr[0];
+#		else
+		const float3 oilRawTangent = float3(1.0, 0.0, 0.0);
+#		endif
+		FabricOilSheen::ApplySurfaceBase(baseColor.xyz, worldNormal.xyz, vertexNormal.xyz, viewDirection, baseColor.w, uv, oilRawTangent, oilWeaveParams, oilWeaveAo);
 #		if defined(SKINNED) || !defined(MODELSPACENORMALS)
 		FabricOilSheen::BuildFiberFrame(worldNormal.xyz, tbnTr[0], oilFiberT, oilFiberB, oilSpecAAVar);
 #		else
@@ -3379,6 +3387,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 	}
 #		endif  // ANISOTROPIC_ALPHA
+
+#	if defined(FABRIC_OIL_SHEEN_MESH)
+	[branch] if (FabricOilSheen::IsEnabled()) {
+		const float4 oilAoColor = FabricOilSheen::ApplyOcclusionOverlay(float4(color.xyz, alpha), oilWeaveParams, oilWeaveAo);
+		color.xyz = oilAoColor.xyz;
+		alpha = oilAoColor.w;
+	}
+#	endif
 
 	psout.Diffuse.w = alpha;
 #	endif

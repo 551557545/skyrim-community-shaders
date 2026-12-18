@@ -3,13 +3,18 @@
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Serialize.h"
+
+#include <DirectXTex.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cwctype>
+#include <filesystem>
 #include <numbers>
 #include <string_view>
 
@@ -38,7 +43,14 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	blackDye,
 	baseGain,
 	normalStrength,
-	specularAA);
+	specularAA,
+	knitCustomPath,
+	knitStrength,
+	knitScale,
+	knitRotationDegrees,
+	knitTargetStd,
+	knitFlipY,
+	aoStrength);
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	FabricOilSheen::TargetRule,
@@ -86,6 +98,185 @@ namespace
 		a_preset.baseGain = Clamp(a_preset.baseGain, 1.0f, 0.0f, 20.0f);
 		a_preset.normalStrength = Clamp01(a_preset.normalStrength, 0.5f);
 		a_preset.specularAA = Clamp(a_preset.specularAA, 1.0f, 0.0f, 20.0f);
+		a_preset.knitStrength = Clamp01(a_preset.knitStrength, 0.0f);
+		a_preset.knitScale = Clamp(a_preset.knitScale, 0.2f, 0.01f, 10.0f);
+		a_preset.knitRotationDegrees = Clamp(a_preset.knitRotationDegrees, 0.0f, -360.0f, 360.0f);
+		a_preset.knitTargetStd = Clamp(a_preset.knitTargetStd, 0.25f, 0.01f, 1.0f);
+		a_preset.aoStrength = Clamp01(a_preset.aoStrength, 0.0f);
+	}
+
+	const std::filesystem::path kKnitCustomFolder = std::filesystem::path(L"Data") / L"Shaders" / L"Stocking" / L"Custom";
+
+	/** @brief Uploaded at t104: texel 0 = knit strength, knit scale, rotation (rad), AO strength. */
+	std::array<float, 32> BuildPresetDataValues(const FabricOilSheen::Preset& a_preset)
+	{
+		std::array<float, 32> values{};
+		values[0] = a_preset.knitStrength;
+		values[1] = a_preset.knitScale;
+		values[2] = a_preset.knitRotationDegrees * (std::numbers::pi_v<float> / 180.0f);
+		values[3] = a_preset.aoStrength;
+		return values;
+	}
+
+	// Normal maps are frequently BC-compressed, sRGB or BGRA, so pick a conversion path per source.
+	HRESULT CopyKnitPixelsToRgba8(const DirectX::ScratchImage& a_source, DirectX::ScratchImage& a_result)
+	{
+		const auto& meta = a_source.GetMetadata();
+		const auto* src = a_source.GetImage(0, 0, 0);
+		if (!src || !src->pixels) {
+			return E_INVALIDARG;
+		}
+
+		HRESULT hr = a_result.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, meta.width, meta.height, 1, 1);
+		if (FAILED(hr)) {
+			return hr;
+		}
+		const auto* dst = a_result.GetImage(0, 0, 0);
+		if (!dst || !dst->pixels) {
+			return E_POINTER;
+		}
+
+		const bool bgra = meta.format == DXGI_FORMAT_B8G8R8A8_UNORM || meta.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+		                  meta.format == DXGI_FORMAT_B8G8R8X8_UNORM;
+		const bool tenBit = meta.format == DXGI_FORMAT_R10G10B10A2_UNORM;
+		if (!bgra && !tenBit && meta.format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && meta.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+			return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+		}
+
+		for (std::size_t y = 0; y < meta.height; ++y) {
+			const auto* srcRow = src->pixels + y * src->rowPitch;
+			auto* dstRow = dst->pixels + y * dst->rowPitch;
+			for (std::size_t x = 0; x < meta.width; ++x) {
+				std::uint8_t r = 0, g = 0, b = 0, a = 255;
+				if (tenBit) {
+					const auto value = reinterpret_cast<const std::uint32_t*>(srcRow)[x];
+					r = static_cast<std::uint8_t>(((value >> 0) & 0x3FF) >> 2);
+					g = static_cast<std::uint8_t>(((value >> 10) & 0x3FF) >> 2);
+					b = static_cast<std::uint8_t>(((value >> 20) & 0x3FF) >> 2);
+					a = static_cast<std::uint8_t>(((value >> 30) & 0x3) * 85);
+				} else {
+					const auto* px = srcRow + x * 4;
+					if (bgra) {
+						b = px[0];
+						g = px[1];
+						r = px[2];
+						a = px[3];
+					} else {
+						r = px[0];
+						g = px[1];
+						b = px[2];
+						a = px[3];
+					}
+				}
+				dstRow[x * 4 + 0] = r;
+				dstRow[x * 4 + 1] = g;
+				dstRow[x * 4 + 2] = b;
+				dstRow[x * 4 + 3] = a;
+			}
+		}
+		return S_OK;
+	}
+
+	// Reads any normal map into a plain R8G8B8A8_UNORM copy.
+	HRESULT LoadKnitImageRgba8(const std::filesystem::path& a_path, DirectX::ScratchImage& a_source, DirectX::ScratchImage& a_result)
+	{
+		const bool isDds = Util::ToLower(Util::PathHelpers::ToUtf8(a_path.extension())) == ".dds";
+		HRESULT hr = isDds ? DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, a_source) :
+		                     DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, a_source);
+		if (FAILED(hr)) {
+			// Files are frequently mislabelled (.jpg that is really DDS and vice versa).
+			DirectX::ScratchImage retry;
+			const HRESULT hr2 = isDds ? DirectX::LoadFromWICFile(a_path.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, retry) :
+			                            DirectX::LoadFromDDSFile(a_path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, retry);
+			if (FAILED(hr2)) {
+				logger::error("[FabricOilSheen] normal map read failed for {} (dds=0x{:08X}, wic=0x{:08X})", Util::PathHelpers::ToUtf8(a_path),
+					static_cast<std::uint32_t>(isDds ? hr : hr2), static_cast<std::uint32_t>(isDds ? hr2 : hr));
+				return hr2;
+			}
+			a_source = std::move(retry);
+		}
+
+		const auto& meta = a_source.GetMetadata();
+		const DXGI_FORMAT format = meta.format;
+
+		if (DirectX::IsCompressed(format)) {
+			hr = DirectX::Decompress(a_source.GetImages(), a_source.GetImageCount(), meta, DXGI_FORMAT_R8G8B8A8_UNORM, a_result);
+			if (FAILED(hr)) {
+				logger::error("[FabricOilSheen] normal map decompress failed 0x{:08X}", static_cast<std::uint32_t>(hr));
+				return hr;
+			}
+			return S_OK;
+		}
+
+		hr = DirectX::Convert(a_source.GetImages(), a_source.GetImageCount(), meta, DXGI_FORMAT_R8G8B8A8_UNORM,
+			DirectX::TEX_FILTER_DEFAULT, 0, a_result);
+		if (SUCCEEDED(hr)) {
+			return S_OK;
+		}
+		// sRGB sources (JPEG / many PNGs) need the explicit conversion flags.
+		hr = DirectX::Convert(a_source.GetImages(), a_source.GetImageCount(), meta, DXGI_FORMAT_R8G8B8A8_UNORM,
+			static_cast<DirectX::TEX_FILTER_FLAGS>(DirectX::TEX_FILTER_DEFAULT | DirectX::TEX_FILTER_SRGB_IN | DirectX::TEX_FILTER_SRGB_OUT),
+			0, a_result);
+		if (SUCCEEDED(hr)) {
+			return S_OK;
+		}
+
+		// Last resort: swizzle the 32-bit layouts by hand (a normal map needs no gamma maths).
+		hr = CopyKnitPixelsToRgba8(a_source, a_result);
+		if (FAILED(hr)) {
+			logger::error("[FabricOilSheen] unsupported normal map format {} for {}", static_cast<int>(format), Util::PathHelpers::ToUtf8(a_path));
+		}
+		return hr;
+	}
+
+	// Dominant period (in texels) of a normal map, from the autocorrelation of its column-averaged profile.
+	float EstimateKnitPeriod(const std::uint8_t* a_pixels, std::size_t a_width, std::size_t a_height, std::size_t a_rowPitch, std::size_t a_channel)
+	{
+		if (!a_pixels || a_width < 8 || a_height < 4) {
+			return 0.0f;
+		}
+
+		std::vector<float> profile(a_width, 0.0f);
+		for (std::size_t y = 0; y < a_height; ++y) {
+			const std::uint8_t* row = a_pixels + y * a_rowPitch;
+			for (std::size_t x = 0; x < a_width; ++x) {
+				profile[x] += static_cast<float>(row[x * 4 + a_channel]);
+			}
+		}
+
+		float mean = 0.0f;
+		for (auto& value : profile) {
+			value /= static_cast<float>(a_height);
+			mean += value;
+		}
+		mean /= static_cast<float>(profile.size());
+		for (auto& value : profile) {
+			value -= mean;
+		}
+
+		double energy = 0.0;
+		for (float value : profile) {
+			energy += static_cast<double>(value) * value;
+		}
+		if (energy <= 1e-6) {
+			return 0.0f;
+		}
+
+		const std::size_t maxLag = a_width / 2;
+		float bestLag = 0.0f;
+		double bestScore = 0.0;
+		for (std::size_t lag = 2; lag < maxLag; ++lag) {
+			double sum = 0.0;
+			for (std::size_t x = 0; x + lag < a_width; ++x) {
+				sum += static_cast<double>(profile[x]) * profile[x + lag];
+			}
+			const double score = sum / energy;
+			if (score > bestScore) {
+				bestScore = score;
+				bestLag = static_cast<float>(lag);
+			}
+		}
+		return bestScore > 0.25 ? bestLag : 0.0f;
 	}
 }
 
@@ -95,6 +286,7 @@ void FabricOilSheen::RestoreDefaultSettings()
 	Preset preset;
 	preset.name = DEFAULT_PRESET_NAME;
 	settings.presets.push_back(preset);
+	SyncPresetTextures();
 }
 
 void FabricOilSheen::LoadSettings(json& o_json)
@@ -109,6 +301,9 @@ void FabricOilSheen::LoadSettings(json& o_json)
 		preset.name = DEFAULT_PRESET_NAME;
 		settings.presets.push_back(preset);
 	}
+	// Loaded settings may carry a different knit target strength; reload the custom weaves.
+	presetKnitSnapshots.clear();
+	SyncPresetTextures();
 }
 
 void FabricOilSheen::SaveSettings(json& o_json)
@@ -140,7 +335,8 @@ FabricOilSheen::CbData FabricOilSheen::MakeCbData(const Preset& a_preset, bool a
 	cb.OilFabric = float4(1.0f, 1.0f, a_preset.specularAA, 0.0f);
 	cb.OilAngleOpacity = float4(a_preset.edgeOpacityStrength, a_preset.edgeOpacityPower, a_preset.edgeOpacityMaxPath, a_preset.frontOpacityScale);
 	cb.OilOpacityControl = float4(a_preset.fresnelOpacity, a_preset.fresnelBaseOpacity, a_highlight, a_timeSec);
-	cb.OilReserved = float4(0.0f, 0.0f, 0.0f, 0.0f);
+	cb.OilReserved = float4(a_preset.knitStrength, a_preset.knitScale,
+		a_preset.knitRotationDegrees * (std::numbers::pi_v<float> / 180.0f), a_preset.aoStrength);
 	return cb;
 }
 
@@ -159,6 +355,47 @@ void FabricOilSheen::SetupResources()
 	oilCB->Update(currentCB);
 	lastUploadedPreset = nullptr;
 	lastUploadedEnabled = false;
+
+	// Attached textures are recreated with the device. A 1x1 neutral weave normal
+	// (alpha = AO mask 0) keeps t107 defined when a preset has no custom weave.
+	presetDataTextures.clear();
+	presetKnitTextures.clear();
+	presetDataSnapshots.clear();
+	presetKnitSnapshots.clear();
+	currentDataTexture = nullptr;
+	currentKnitTexture = nullptr;
+	knitNeutral.reset();
+
+	if (auto* device = globals::d3d::device) {
+		const std::uint8_t pixel[4] = { 128, 128, 255, 0 };
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = 1;
+		desc.Height = 1;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		desc.SampleDesc = { 1, 0 };
+		desc.Usage = D3D11_USAGE_IMMUTABLE;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		D3D11_SUBRESOURCE_DATA data{};
+		data.pSysMem = pixel;
+		data.SysMemPitch = sizeof(pixel);
+		ID3D11Texture2D* texture = nullptr;
+		if (SUCCEEDED(device->CreateTexture2D(&desc, &data, &texture))) {
+			auto wrapped = std::make_unique<Texture2D>(texture, "FabricOilSheen::NeutralKnit");
+			D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+			srv.Format = desc.Format;
+			srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			srv.Texture2D.MostDetailedMip = 0;
+			srv.Texture2D.MipLevels = 1;
+			wrapped->CreateSRV(srv);
+			knitNeutral = std::move(wrapped);
+		} else {
+			logger::error("[FabricOilSheen] failed to create neutral knit texture");
+		}
+	}
+	RefreshCustomNormals();
+	SyncPresetTextures();
 }
 
 void FabricOilSheen::ClearShaderCache()
@@ -174,6 +411,20 @@ void FabricOilSheen::SetShaderResources()
 	auto* context = globals::d3d::context;
 	ID3D11Buffer* cb = currentEnabled ? oilCB->CB() : oilCBDisabled->CB();
 	context->PSSetConstantBuffers(13, 1, &cb);
+}
+
+void FabricOilSheen::BindPassTextures()
+{
+	// Attached textures are only bound for matched passes: t104 parameter data texture,
+	// t107 custom weave normal. Other passes keep stale slots, which their shaders never read.
+	if (!currentEnabled)
+		return;
+	auto* context = globals::d3d::context;
+	ID3D11ShaderResourceView* dataSrv = currentDataTexture ? currentDataTexture->srv.get() : nullptr;
+	context->PSSetShaderResources(104, 1, &dataSrv);
+	const Texture2D* knit = currentKnitTexture ? currentKnitTexture : knitNeutral.get();
+	ID3D11ShaderResourceView* knitSrv = knit ? knit->srv.get() : nullptr;
+	context->PSSetShaderResources(107, 1, &knitSrv);
 }
 
 namespace
@@ -204,6 +455,19 @@ namespace
 	std::string_view GetDiffusePath(RE::BSRenderPass* a_pass)
 	{
 		return a_pass ? GetDiffusePath(a_pass->geometry) : "";
+	}
+
+	std::string_view GetNormalPath(RE::BSGeometry* a_geometry)
+	{
+		if (!a_geometry)
+			return {};
+		auto& property = a_geometry->GetGeometryRuntimeData().shaderProperty;
+		if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
+			return {};
+		auto* lighting = static_cast<RE::BSLightingShaderProperty*>(property.get());
+		auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(lighting->material);
+		const char* path = material && material->textureSet ? material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kNormal) : nullptr;
+		return path ? path : "";
 	}
 
 	bool IsOwnedByPlayer(RE::BSRenderPass* a_pass)
@@ -252,6 +516,9 @@ void FabricOilSheen::ScanEquippedArmors()
 				ArmorPart part;
 				part.shape = geometry->name.c_str();
 				part.texture = std::string(GetDiffusePath(geometry));
+				part.normalTexture = std::string(GetNormalPath(geometry));
+				if (!part.normalTexture.empty() && std::find(entry.normalTextures.begin(), entry.normalTextures.end(), part.normalTexture) == entry.normalTextures.end())
+					entry.normalTextures.push_back(part.normalTexture);
 				entry.parts.push_back(std::move(part));
 				return RE::BSVisit::BSVisitControl::kContinue;
 			});
@@ -344,12 +611,265 @@ void FabricOilSheen::PruneMatchCache()
 	matchCacheCalls = 0;
 }
 
+void FabricOilSheen::RefreshCustomNormals()
+{
+	customNormals.clear();
+	customNormalsScanned = true;
+
+	std::error_code ec;
+	std::filesystem::create_directories(kKnitCustomFolder, ec);
+	std::filesystem::directory_iterator it(kKnitCustomFolder, std::filesystem::directory_options::skip_permission_denied, ec);
+	if (ec) {
+		logger::warn("[FabricOilSheen] cannot open Data/Shaders/Stocking/Custom");
+		return;
+	}
+	for (const auto& entry : it) {
+		std::error_code entryEc;
+		if (!entry.is_regular_file(entryEc)) {
+			continue;
+		}
+		const std::string extension = Util::ToLower(Util::PathHelpers::ToUtf8(entry.path().extension()));
+		if (extension != ".dds" && extension != ".png" && extension != ".jpg" && extension != ".jpeg") {
+			continue;
+		}
+		customNormals.push_back(Util::PathHelpers::ToUtf8(entry.path().filename()));
+	}
+	std::sort(customNormals.begin(), customNormals.end());
+	// Retry custom weave loads on the next sync so a file added or fixed on disk is picked up.
+	presetKnitSnapshots.clear();
+}
+
+std::unique_ptr<Texture2D> FabricOilSheen::CreatePresetDataTexture(const Preset& a_preset) const
+{
+	auto* device = globals::d3d::device;
+	if (!device) {
+		return nullptr;
+	}
+
+	const auto values = BuildPresetDataValues(a_preset);
+
+	D3D11_TEXTURE2D_DESC desc{};
+	desc.Width = 8;
+	desc.Height = 1;
+	desc.MipLevels = 1;
+	desc.ArraySize = 1;
+	desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	desc.SampleDesc = { 1, 0 };
+	desc.Usage = D3D11_USAGE_IMMUTABLE;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+	D3D11_SUBRESOURCE_DATA data{};
+	data.pSysMem = values.data();
+	data.SysMemPitch = sizeof(float) * 4 * 8;
+
+	ID3D11Texture2D* texture = nullptr;
+	if (FAILED(device->CreateTexture2D(&desc, &data, &texture))) {
+		logger::error("[FabricOilSheen] failed to create data texture for '{}'", a_preset.name);
+		return nullptr;
+	}
+
+	auto wrapped = std::make_unique<Texture2D>(texture, "FabricOilSheen::Params");
+	D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+	srv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	srv.Texture2D.MostDetailedMip = 0;
+	srv.Texture2D.MipLevels = 1;
+	wrapped->CreateSRV(srv);
+	return wrapped;
+}
+
+bool FabricOilSheen::LoadCustomKnit(const Preset& a_preset)
+{
+	auto* device = globals::d3d::device;
+	if (!device) {
+		return false;
+	}
+	presetKnitTextures.erase(a_preset.name);
+	if (a_preset.knitCustomPath.empty()) {
+		return false;
+	}
+
+	DirectX::ScratchImage source;
+	DirectX::ScratchImage rgba;
+	const std::filesystem::path path = Util::PathHelpers::FromUtf8(a_preset.knitCustomPath);
+
+	HRESULT hr = LoadKnitImageRgba8(path, source, rgba);
+	if (FAILED(hr)) {
+		logger::error("[FabricOilSheen] custom knit '{}' read/convert failed (0x{:08X})", a_preset.knitCustomPath, static_cast<std::uint32_t>(hr));
+		return false;
+	}
+
+	const auto* image = rgba.GetImage(0, 0, 0);
+	if (!image || !image->pixels || image->width < 4 || image->height < 4) {
+		logger::warn("[FabricOilSheen] custom knit '{}' has no usable image data", a_preset.knitCustomPath);
+		return false;
+	}
+	auto* pixels = image->pixels;
+	const std::size_t width = image->width;
+	const std::size_t height = image->height;
+	const std::size_t pitch = image->rowPitch;
+
+	// Measure current strength (xy treated as [-1,1]).
+	double sumX = 0.0, sumY = 0.0, sumXX = 0.0, sumYY = 0.0;
+	const std::size_t count = width * height;
+	for (std::size_t y = 0; y < height; ++y) {
+		const std::uint8_t* row = pixels + y * pitch;
+		for (std::size_t x = 0; x < width; ++x) {
+			const double nx = (static_cast<double>(row[x * 4 + 0]) / 255.0) * 2.0 - 1.0;
+			const double ny = (static_cast<double>(row[x * 4 + 1]) / 255.0) * 2.0 - 1.0;
+			sumX += nx;
+			sumY += ny;
+			sumXX += nx * nx;
+			sumYY += ny * ny;
+		}
+	}
+	const double meanX = sumX / static_cast<double>(count);
+	const double meanY = sumY / static_cast<double>(count);
+	const double stdX = std::sqrt(std::max(sumXX / static_cast<double>(count) - meanX * meanX, 0.0));
+	const double stdY = std::sqrt(std::max(sumYY / static_cast<double>(count) - meanY * meanY, 0.0));
+	const double measuredStd = std::max(0.5 * (stdX + stdY), 1e-4);
+	const double gain = std::clamp(static_cast<double>(a_preset.knitTargetStd) / measuredStd, 0.05, 20.0);
+
+	// Normalise the amplitude, optional Y flip, rebuild Z.
+	for (std::size_t y = 0; y < height; ++y) {
+		std::uint8_t* row = pixels + y * pitch;
+		for (std::size_t x = 0; x < width; ++x) {
+			double nx = (static_cast<double>(row[x * 4 + 0]) / 255.0) * 2.0 - 1.0;
+			double ny = (static_cast<double>(row[x * 4 + 1]) / 255.0) * 2.0 - 1.0;
+			nx *= gain;
+			ny = (a_preset.knitFlipY ? -ny : ny) * gain;
+			const double xy2 = std::min(nx * nx + ny * ny, 0.999);
+			const double nz = std::sqrt(1.0 - xy2);
+			row[x * 4 + 0] = static_cast<std::uint8_t>(std::clamp(nx * 0.5 + 0.5, 0.0, 1.0) * 255.0 + 0.5);
+			row[x * 4 + 1] = static_cast<std::uint8_t>(std::clamp(ny * 0.5 + 0.5, 0.0, 1.0) * 255.0 + 0.5);
+			row[x * 4 + 2] = static_cast<std::uint8_t>(std::clamp(nz * 0.5 + 0.5, 0.0, 1.0) * 255.0 + 0.5);
+			row[x * 4 + 3] = 255;
+		}
+	}
+
+	// Bake the weave AO mask from the processed normal's concavity into the unused alpha
+	// channel. The negative divergence of tangent-space XY is positive in pits/creases.
+	{
+		std::vector<float> curvature(count, 0.0f);
+		double sumSq = 0.0;
+		auto readNx = [&](std::size_t x, std::size_t y) {
+			const std::uint8_t* r = pixels + y * pitch;
+			return static_cast<float>(r[x * 4 + 0]) / 255.0f * 2.0f - 1.0f;
+		};
+		auto readNy = [&](std::size_t x, std::size_t y) {
+			const std::uint8_t* r = pixels + y * pitch;
+			return static_cast<float>(r[x * 4 + 1]) / 255.0f * 2.0f - 1.0f;
+		};
+		for (std::size_t y = 0; y < height; ++y) {
+			const std::size_t yPrev = (y + height - 1) % height;
+			const std::size_t yNext = (y + 1) % height;
+			for (std::size_t x = 0; x < width; ++x) {
+				const std::size_t xPrev = (x + width - 1) % width;
+				const std::size_t xNext = (x + 1) % width;
+				const float curv = -0.5f * ((readNx(xNext, y) - readNx(xPrev, y)) + (readNy(x, yNext) - readNy(x, yPrev)));
+				curvature[y * width + x] = curv;
+				sumSq += static_cast<double>(curv) * static_cast<double>(curv);
+			}
+		}
+		const double rms = std::sqrt(sumSq / static_cast<double>(count));
+		// Keep some dependence on the processed normal strength, then normalise the shape.
+		const double amplitude = std::clamp(static_cast<double>(a_preset.knitTargetStd) / 0.25, 0.25, 1.5);
+		for (std::size_t y = 0; y < height; ++y) {
+			std::uint8_t* row = pixels + y * pitch;
+			for (std::size_t x = 0; x < width; ++x) {
+				const float curv = curvature[y * width + x];
+				const float ao = rms > 1e-8 ? static_cast<float>(std::clamp(static_cast<double>(curv) / (rms * 1.5) * amplitude, 0.0, 1.0)) : 0.0f;
+				row[x * 4 + 3] = static_cast<std::uint8_t>(ao * 255.0f + 0.5f);
+			}
+		}
+	}
+
+	// Measure the dominant period on the normalised data.
+	const float periodTexels = EstimateKnitPeriod(pixels, width, height, pitch, 0);
+
+	DirectX::ScratchImage mipChain;
+	hr = DirectX::GenerateMipMaps(rgba.GetImages(), rgba.GetImageCount(), rgba.GetMetadata(), DirectX::TEX_FILTER_DEFAULT, 0, mipChain);
+	if (FAILED(hr)) {
+		logger::error("[FabricOilSheen] custom knit '{}' mip generation failed (0x{:08X})", a_preset.knitCustomPath, static_cast<std::uint32_t>(hr));
+		return false;
+	}
+
+	ID3D11Resource* resource = nullptr;
+	hr = DirectX::CreateTexture(device, mipChain.GetImages(), mipChain.GetImageCount(), mipChain.GetMetadata(), &resource);
+	if (FAILED(hr) || !resource) {
+		logger::error("[FabricOilSheen] custom knit '{}' texture creation failed (0x{:08X})", a_preset.knitCustomPath, static_cast<std::uint32_t>(hr));
+		return false;
+	}
+
+	auto texture = std::make_unique<Texture2D>(reinterpret_cast<ID3D11Texture2D*>(resource), "FabricOilSheen::KnitCustom");
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.Format = texture->desc.Format;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	srvDesc.Texture2D.MostDetailedMip = 0;
+	srvDesc.Texture2D.MipLevels = static_cast<UINT>(-1);
+	texture->CreateSRV(srvDesc);
+	presetKnitTextures[a_preset.name] = std::move(texture);
+
+	logger::info("[FabricOilSheen] custom knit '{}' {}x{} | strength {:.3f} -> {:.3f} (x{:.2f}) | period {} texels",
+		a_preset.knitCustomPath, width, height, measuredStd, a_preset.knitTargetStd, gain, periodTexels);
+	return true;
+}
+
+void FabricOilSheen::SyncPresetTextures()
+{
+	if (!globals::d3d::device) {
+		return;
+	}
+
+	// Drop textures of presets that no longer exist.
+	for (auto it = presetDataTextures.begin(); it != presetDataTextures.end();) {
+		if (!FindPreset(it->first)) {
+			presetDataSnapshots.erase(it->first);
+			it = presetDataTextures.erase(it);
+		} else {
+			++it;
+		}
+	}
+	for (auto it = presetKnitTextures.begin(); it != presetKnitTextures.end();) {
+		if (!FindPreset(it->first)) {
+			presetKnitSnapshots.erase(it->first);
+			it = presetKnitTextures.erase(it);
+		} else {
+			++it;
+		}
+	}
+
+	for (const auto& preset : settings.presets) {
+		const auto values = BuildPresetDataValues(preset);
+		const auto snapshotIt = presetDataSnapshots.find(preset.name);
+		if (snapshotIt == presetDataSnapshots.end() || snapshotIt->second != values) {
+			presetDataTextures[preset.name] = CreatePresetDataTexture(preset);
+			presetDataSnapshots[preset.name] = values;
+		}
+
+		if (preset.knitCustomPath.empty()) {
+			presetKnitTextures.erase(preset.name);
+			presetKnitSnapshots.erase(preset.name);
+			continue;
+		}
+		std::string knitKey = preset.knitCustomPath;
+		knitKey += preset.knitFlipY ? "|1" : "|0";
+		const auto knitSnapshotIt = presetKnitSnapshots.find(preset.name);
+		if (knitSnapshotIt == presetKnitSnapshots.end() || knitSnapshotIt->second != knitKey) {
+			LoadCustomKnit(preset);
+			presetKnitSnapshots[preset.name] = knitKey;
+		}
+	}
+}
+
 void FabricOilSheen::UpdateForPass(RE::BSRenderPass* a_pass)
 {
 	if (++matchCacheCalls >= CACHE_PRUNE_INTERVAL)
 		PruneMatchCache();
 
 	currentEnabled = false;
+	currentDataTexture = nullptr;
+	currentKnitTexture = nullptr;
 
 	if (!settings.globalEnabled || !a_pass || !a_pass->geometry)
 		return;
@@ -364,6 +884,10 @@ void FabricOilSheen::UpdateForPass(RE::BSRenderPass* a_pass)
 		return;
 
 	currentEnabled = true;
+	if (auto it = presetDataTextures.find(preset->name); it != presetDataTextures.end())
+		currentDataTexture = it->second.get();
+	if (auto it = presetKnitTextures.find(preset->name); it != presetKnitTextures.end())
+		currentKnitTexture = it->second.get();
 
 	// Hover preview: highlight the geometry whose shape/texture matches the part the
 	// mouse is over. Only enabled, matched geometry can be highlighted.
@@ -434,57 +958,60 @@ void FabricOilSheen::DrawSettings()
 		ScanEquippedArmors();
 	}
 
-	// Detected garments: what the character is currently wearing, with one click to
-	// turn a visible shape/texture into a matching rule.
-	if (ImGui::CollapsingHeader(T(TKEY("sec.detected"), "Detected Garments (equipped)"), ImGuiTreeNodeFlags_DefaultOpen)) {
-		ImGui::SameLine();
-		ImGui::TextDisabled("(%zu)", equippedArmors.size());
-		ImGui::SameLine();
-		if (ImGui::SmallButton(T(TKEY("rescan"), "Rescan"))) {
-			ScanEquippedArmors();
-		}
-		if (equippedArmors.empty()) {
-			ImGui::TextDisabled("%s", T(TKEY("detected_hint"), "Nothing equipped. Switch to 3rd person / tfc to populate."));
-		}
-		for (const auto& entry : equippedArmors) {
-			ImGui::PushID(entry.slot);
-			if (ImGui::TreeNode(entry.name.empty() ? "(unnamed)" : entry.name.c_str())) {
-				int partId = 0;
-				for (const auto& part : entry.parts) {
-					ImGui::PushID(partId++);
-					ImGui::Bullet();
-					ImGui::TextUnformatted(part.shape.empty() ? "(unnamed shape)" : part.shape.c_str());
-					bool partHovered = ImGui::IsItemHovered();
-					if (!part.texture.empty()) {
-						ImGui::SameLine();
-						ImGui::TextDisabled("- %s", part.texture.c_str());
-						partHovered = partHovered || ImGui::IsItemHovered();
-					}
-					if (partHovered) {
-						hoverShape = part.shape;
-						hoverDiffuse = part.texture;
-					}
-					ImGui::SameLine();
-					if (ImGui::SmallButton(T(TKEY("add_rule"), "Add Rule"))) {
-						TargetRule rule;
-						rule.displayName = part.shape.empty() ? part.texture : part.shape;
-						rule.shapeName = part.shape;
-						rule.diffuseFilter = part.texture;
-						rule.presetName = selected->name;
-						settings.rules.push_back(rule);
-						PruneMatchCache();
-						lastUploadedPreset = nullptr;
-					}
-					ImGui::PopID();
-				}
-				ImGui::TreePop();
-			}
-			ImGui::PopID();
-		}
-	}
-
-	// Left pane: rule list with enable toggles and preset binding.
+	// Left pane: detected garments, rule list with enable toggles and preset binding.
 	if (ImGui::BeginChild("##FOSRules", ImVec2(ImGui::GetContentRegionAvail().x * 0.45f, 340), ImGuiChildFlags_Borders)) {
+		// Detected garments: what the character is currently wearing, with one click to
+		// turn a visible shape/texture into a matching rule.
+		if (ImGui::CollapsingHeader(T(TKEY("sec.detected"), "Detected Garments (equipped)"), ImGuiTreeNodeFlags_DefaultOpen)) {
+			ImGui::SameLine();
+			ImGui::TextDisabled("(%zu)", equippedArmors.size());
+			ImGui::SameLine();
+			if (ImGui::SmallButton(T(TKEY("rescan"), "Rescan"))) {
+				ScanEquippedArmors();
+			}
+			if (equippedArmors.empty()) {
+				ImGui::TextDisabled("%s", T(TKEY("detected_hint"), "Nothing equipped. Switch to 3rd person / tfc to populate."));
+			}
+			for (const auto& entry : equippedArmors) {
+				ImGui::PushID(entry.slot);
+				if (ImGui::TreeNode(entry.name.empty() ? "(unnamed)" : entry.name.c_str())) {
+					int partId = 0;
+					for (const auto& part : entry.parts) {
+						ImGui::PushID(partId++);
+						ImGui::Bullet();
+						ImGui::TextUnformatted(part.shape.empty() ? "(unnamed shape)" : part.shape.c_str());
+						bool partHovered = ImGui::IsItemHovered();
+						if (!part.texture.empty()) {
+							ImGui::SameLine();
+							ImGui::TextDisabled("- %s", part.texture.c_str());
+							partHovered = partHovered || ImGui::IsItemHovered();
+						}
+						if (!part.normalTexture.empty()) {
+							ImGui::TextDisabled("  %s: %s", T(TKEY("field.normal"), "Normal"), part.normalTexture.c_str());
+						}
+						if (partHovered) {
+							hoverShape = part.shape;
+							hoverDiffuse = part.texture;
+						}
+						ImGui::SameLine();
+						if (ImGui::SmallButton(T(TKEY("add_rule"), "Add Rule"))) {
+							TargetRule rule;
+							rule.displayName = part.shape.empty() ? part.texture : part.shape;
+							rule.shapeName = part.shape;
+							rule.diffuseFilter = part.texture;
+							rule.presetName = selected->name;
+							settings.rules.push_back(rule);
+							PruneMatchCache();
+							lastUploadedPreset = nullptr;
+						}
+						ImGui::PopID();
+					}
+					ImGui::TreePop();
+				}
+				ImGui::PopID();
+			}
+		}
+
 		static char search[128] = "";
 		ImGui::InputTextWithHint("##FOSSearch", T(TKEY("search_hint"), "Search shape / texture..."), search, sizeof(search));
 		static bool hideUnequipped = true;
@@ -645,6 +1172,46 @@ void FabricOilSheen::DrawSettings()
 			ImGui::SliderFloat(T(TKEY("s.normal_str"), "Normal Strength"), &selected->normalStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 			ImGui::SliderFloat(T(TKEY("s.spec_aa"), "Specular AA Strength"), &selected->specularAA, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		}
+		if (ImGui::CollapsingHeader(T(TKEY("sec.textures"), "Attached Textures"))) {
+			if (!customNormalsScanned)
+				RefreshCustomNormals();
+
+			const std::string noneLabel = T(TKEY("none"), "<none>");
+			const std::string currentFile = selected->knitCustomPath.empty() ? noneLabel :
+			                                                                       Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(selected->knitCustomPath).filename());
+			if (ImGui::BeginCombo(T(TKEY("knit_texture"), "Weave Normal Texture"), currentFile.c_str())) {
+				if (ImGui::Selectable(noneLabel.c_str(), selected->knitCustomPath.empty())) {
+					selected->knitCustomPath.clear();
+					presetKnitSnapshots.erase(selected->name);
+				}
+				for (const auto& file : customNormals) {
+					const bool isSelected = currentFile == file;
+					if (ImGui::Selectable(file.c_str(), isSelected)) {
+						selected->knitCustomPath = Util::PathHelpers::ToGenericUtf8(kKnitCustomFolder / Util::PathHelpers::FromUtf8(file));
+						presetKnitSnapshots.erase(selected->name);
+					}
+					if (isSelected)
+						ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::SameLine();
+			if (ImGui::SmallButton(T(TKEY("refresh_textures"), "Refresh"))) {
+				RefreshCustomNormals();
+			}
+			ImGui::SliderFloat(T(TKEY("s.knit_strength"), "Weave Normal Strength"), &selected->knitStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat(T(TKEY("s.knit_scale"), "Weave Scale"), &selected->knitScale, 0.01f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat(T(TKEY("s.knit_rotation"), "Weave Rotation (degrees)"), &selected->knitRotationDegrees, -360.0f, 360.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderFloat(T(TKEY("s.knit_target_std"), "Weave Normal Strength Target"), &selected->knitTargetStd, 0.01f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+			// Reload the processed weave only after the value is committed, not on every drag frame.
+			if (ImGui::IsItemDeactivatedAfterEdit()) {
+				presetKnitSnapshots.erase(selected->name);
+				presetKnitTextures.erase(selected->name);
+			}
+			ImGui::Checkbox(T(TKEY("s.knit_flip_y"), "Flip Weave Y"), &selected->knitFlipY);
+			ImGui::SliderFloat(T(TKEY("s.ao_strength"), "Weave AO Strength"), &selected->aoStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::TextDisabled("%s", T(TKEY("textures_hint"), "Custom weave normals are loaded from Data/Shaders/Stocking/Custom."));
+		}
 
 		// Editing a preset can change the current-pass CB only on the next draw;
 		// invalidate the match cache so newly bound presets take effect immediately.
@@ -652,6 +1219,8 @@ void FabricOilSheen::DrawSettings()
 		lastUploadedPreset = nullptr;
 	}
 	ImGui::EndChild();
+
+	SyncPresetTextures();
 
 	ImGui::Spacing();
 	ImGui::TextDisabled("%s", T(TKEY("help"), "Add a rule with a shape or texture substring, then bind a preset to it."));
@@ -679,7 +1248,9 @@ void FabricOilSheen::GameReset()
 
 void FabricOilSheen::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
 {
-	globals::features::fabricOilSheen.UpdateForPass(a_pass);
+	auto& feature = globals::features::fabricOilSheen;
+	feature.UpdateForPass(a_pass);
+	feature.BindPassTextures();
 	func(a_shader, a_pass, a_renderFlags);
 }
 

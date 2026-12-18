@@ -17,12 +17,32 @@ cbuffer FabricOilSheenCB : register(b13)
 	float4 OilAngleOpacity;
 	// x=FresnelOpacity, y=FresnelBaseOpacity, z=HighlightAmount, w=TimeSec
 	float4 OilOpacityControl;
+	// x=KnitStrength, y=KnitScale, z=KnitRotationRad, w=AOStrength (gate for t104/t107 sampling)
 	float4 OilReserved;
 }
+
+// Attached textures for the current preset.
+// t104: 8 x 1 RGBA32F parameter data texture; texel 0 = weave strength, scale, rotation (radians), AO strength.
+// t107: custom weave normal map; xy = tangent-space normal, alpha = baked weave AO mask.
+Texture2D<float4> TexOilParams : register(t104);
+Texture2D<float4> TexOilKnit : register(t107);
 
 namespace FabricOilSheen
 {
 	static const float PI = 3.14159265359;
+
+	float4 OilParam(int a_index)
+	{
+		return TexOilParams.SampleLevel(SampColorSampler, float2((a_index + 0.5) / 8.0, 0.5), 0);
+	}
+
+	/** @brief Samples the t104 data texture once per pixel; the CB flags keep texture sampling off when the weave is off. */
+	float4 SampleWeaveParams()
+	{
+		if (OilReserved.x <= 0.0)
+			return float4(0.0, 0.0, 0.0, 0.0);
+		return OilParam(0);
+	}
 
 	bool IsEnabled()
 	{
@@ -45,8 +65,49 @@ namespace FabricOilSheen
 		return (lenSq > 1e-10 && lenSq < 1e20) ? (v * rsqrt(lenSq)) : fallback;
 	}
 
-	void ApplySurfaceBase(inout float3 albedo, inout float3 N, float3 geoN, float3 V, float rawAlpha)
+	float2 RotateKnitUv(float2 uv, float4 params)
 	{
+		const float scale = max(params.y, 0.01);
+		const float2 knitUv = uv * scale;
+		float rotSin, rotCos;
+		sincos(params.z, rotSin, rotCos);
+		return float2(rotCos * knitUv.x - rotSin * knitUv.y,
+			rotSin * knitUv.x + rotCos * knitUv.y);
+	}
+
+	// Adds the tiling weave normal sampled from t107 and outputs the bake AO mask from the same sample.
+	// Mirrors the Stocking weave path: rotation/scale come from the t104 data texture, gradients keep
+	// tiling smooth under a clamped sampler, and the tilt is built in the geometric frame so the weave
+	// never inherits the base normal map's tilt.
+	void ApplyWeaveNormal(inout float3 N, float3 geoN, float3 rawT, float2 uv, float4 params, out float weaveAoMask)
+	{
+		weaveAoMask = 0.0;
+		const float knitStrength = saturate(params.x);
+		if (knitStrength <= 0.0)
+			return;
+
+		const float3 geo = SafeNormalize(geoN, float3(0.0, 0.0, 1.0));
+		float3 fibre = rawT - geo * dot(rawT, geo);
+		const float3 fallbackAxis = abs(geo.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+		fibre = SafeNormalize(fibre, SafeNormalize(cross(geo, fallbackAxis), float3(1.0, 0.0, 0.0)));
+		const float3 side = SafeNormalize(cross(geo, fibre), float3(1.0, 0.0, 0.0));
+
+		const float2 rotated = RotateKnitUv(uv, params);
+		const float2 duv = ddx(rotated);
+		const float2 dvy = ddy(rotated);
+		const float4 sample = TexOilKnit.SampleGrad(SampColorSampler, frac(rotated), duv, dvy);
+		const float3 knitN = sample.xyz * 2.0 - 1.0;
+		weaveAoMask = saturate(sample.w * knitStrength);
+
+		const float3 mapped = SafeNormalize(N, geo);
+		float3 tilt = mapped - geo * dot(mapped, geo);
+		tilt += (side * knitN.x + fibre * knitN.y) * knitStrength;
+		N = SafeNormalize(geo + tilt, geo);
+	}
+
+	void ApplySurfaceBase(inout float3 albedo, inout float3 N, float3 geoN, float3 V, float rawAlpha, float2 uv, float3 rawT, float4 weaveParams, out float weaveAoMask)
+	{
+		weaveAoMask = 0.0;
 		float baseGain = OilSurface.z;
 		float blackDye = saturate(OilFinish.z);
 		float3 tinted = albedo * baseGain;
@@ -64,6 +125,22 @@ namespace FabricOilSheen
 
 		float normalStrength = saturate(OilSurface.y);
 		N = SafeNormalize(lerp(geoN, N, normalStrength), geoN);
+		ApplyWeaveNormal(N, geoN, rawT, uv, weaveParams, weaveAoMask);
+	}
+
+	// Applies the AO overlay as a black Multiply layer folded into the output alpha.
+	// a_weaveAoMask is the baked AO value sampled together with the weave normal earlier in the pass.
+	float4 ApplyOcclusionOverlay(float4 a_colorAlpha, float4 weaveParams, float a_weaveAoMask)
+	{
+		const float aoStrength = saturate(weaveParams.w);
+		const float t = saturate(a_weaveAoMask * aoStrength);
+		if (t <= 0.0) {
+			return a_colorAlpha;
+		}
+		const float alpha = saturate(a_colorAlpha.w);
+		const float outAlpha = 1.0 - (1.0 - alpha) * (1.0 - t);
+		const float3 outColor = outAlpha > 1e-5 ? a_colorAlpha.rgb * (1.0 - t) * alpha / outAlpha : 0.0;
+		return float4(outColor, outAlpha);
 	}
 
 	void BuildFiberFrame(float3 N, float3 rawT, out float3 T_rot, out float3 B_rot, out float2 specAAVar)

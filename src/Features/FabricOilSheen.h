@@ -82,6 +82,14 @@ public:
 		float baseGain = 1.0f;
 		float normalStrength = 0.5f;
 		float specularAA = 1.0f;
+		// Attached textures: per-preset weave normal (X/Y normal, alpha = baked AO mask).
+		std::string knitCustomPath;  // relative to the game Data folder
+		float knitStrength = 0.0f;   // weave normal strength, 0 disables the weave normal
+		float knitScale = 0.2f;      // UV tiling of the weave
+		float knitRotationDegrees = 0.0f;
+		float knitTargetStd = 0.25f;  // normal amplitude the loaded weave is normalised to (applied on release)
+		bool knitFlipY = false;
+		float aoStrength = 0.0f;      // baked weave AO overlay strength
 	};
 
 	/** @brief A target rule: substring match on shape name and/or diffuse texture path. */
@@ -124,6 +132,7 @@ public:
 		float4 OilAngleOpacity;
 		// x=FresnelOpacity, y=FresnelBaseOpacity, z=HighlightAmount, w=TimeSec
 		float4 OilOpacityControl;
+		// x=KnitStrength, y=KnitScale, z=KnitRotationRad, w=AOStrength (gate for t104/t107 sampling)
 		float4 OilReserved;
 	};
 	STATIC_ASSERT_ALIGNAS_16(CbData);
@@ -137,6 +146,9 @@ public:
 	/** @brief Called from State::Draw to bind the active oil CB at b13. */
 	void SetShaderResources();
 
+	/** @brief Binds the attached textures (t104/t107) for a matched pass from the SetupGeometry hook. */
+	void BindPassTextures();
+
 	/** @brief Called from the SetupGeometry hook to select the preset for the current draw. */
 	void UpdateForPass(RE::BSRenderPass* a_pass);
 
@@ -145,6 +157,18 @@ public:
 
 	/** @brief Periodically prunes stale geometry entries from the match cache. */
 	void PruneMatchCache();
+
+	/** @brief Lists image files in Data\Shaders\Stocking\Custom. */
+	void RefreshCustomNormals();
+
+	/** @brief Rebuilds the 8x1 parameter data texture (t104) and custom weave textures (t107) when settings changed. */
+	void SyncPresetTextures();
+
+	/** @brief Loads a preset's custom weave normal into the t107 texture map. */
+	bool LoadCustomKnit(const Preset& a_preset);
+
+	/** @brief Creates the 8x1 RGBA32F parameter data texture bound at t104. */
+	std::unique_ptr<Texture2D> CreatePresetDataTexture(const Preset& a_preset) const;
 
 private:
 	struct Hooks
@@ -195,14 +219,29 @@ private:
 	{
 		std::string shape;
 		std::string texture;
+		std::string normalTexture;
 	};
 	struct ArmorEntry
 	{
 		std::string name;
 		int slot = -1;
 		std::vector<ArmorPart> parts;
+		std::vector<std::string> normalTextures;
 	};
 	std::vector<ArmorEntry> equippedArmors{};
+
+	// Attached textures (t104 parameter data texture, t107 custom weave normal).
+	std::unique_ptr<Texture2D> knitNeutral = nullptr;  // 1x1 neutral normal fallback
+	std::unordered_map<std::string, std::unique_ptr<Texture2D>> presetDataTextures{};
+	std::unordered_map<std::string, std::unique_ptr<Texture2D>> presetKnitTextures{};
+	std::unordered_map<std::string, std::array<float, 32>> presetDataSnapshots{};
+	std::unordered_map<std::string, std::string> presetKnitSnapshots{};
+	std::vector<std::string> customNormals{};
+	bool customNormalsScanned = false;
+
+	// Textures selected for the current draw by UpdateForPass.
+	const Texture2D* currentDataTexture = nullptr;
+	const Texture2D* currentKnitTexture = nullptr;
 
 	// Frame of the last equipped-armor rescan (throttles periodic auto-refresh).
 	uint32_t lastScanFrame = 0;
