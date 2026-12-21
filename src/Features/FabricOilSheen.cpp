@@ -1,7 +1,9 @@
 #include "FabricOilSheen.h"
 
+#include "CSEditor/Browser/BrowserWidgets.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "IconsTabler.h"
 #include "State.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
@@ -15,6 +17,8 @@
 #include <cstdio>
 #include <cwctype>
 #include <filesystem>
+#include <format>
+#include <imgui_stdlib.h>
 #include <numbers>
 #include <string_view>
 
@@ -924,10 +928,6 @@ void FabricOilSheen::DrawSettings()
 	hoverShape.clear();
 	hoverDiffuse.clear();
 
-	ImGui::Checkbox(T(TKEY("enabled"), "Enable Fabric Oil Sheen"), &settings.globalEnabled);
-	ImGui::SameLine();
-	ImGui::Checkbox(T(TKEY("player_only"), "Player only (hide NPCs)"), &settings.playerOnlyEffect);
-
 	if (settings.presets.empty()) {
 		Preset preset;
 		preset.name = DEFAULT_PRESET_NAME;
@@ -939,18 +939,15 @@ void FabricOilSheen::DrawSettings()
 	if (selectedPresetName[0] == '\0' || !FindPreset(selectedPresetName)) {
 		std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", settings.presets.front().name.c_str());
 	}
-	Preset* selected = nullptr;
-	for (auto& preset : settings.presets)
-		if (preset.name == selectedPresetName) {
-			selected = &preset;
-			break;
-		}
-	if (!selected) {
-		selected = &settings.presets.front();
+	const auto findSelectedPreset = [&]() -> Preset* {
+		for (auto& preset : settings.presets)
+			if (preset.name == selectedPresetName)
+				return &preset;
+		return &settings.presets.front();
+	};
+	Preset* selected = findSelectedPreset();
+	if (selected->name != selectedPresetName)
 		std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", selected->name.c_str());
-	}
-
-	ImGui::SeparatorText(T(TKEY("sec.garments"), "Garments & Rules"));
 
 	// Auto-refresh the equipped-armor scan so equipping/unequipping while the menu is
 	// open shows up without a manual click. Cheap: only the player's biped is walked.
@@ -958,51 +955,77 @@ void FabricOilSheen::DrawSettings()
 		ScanEquippedArmors();
 	}
 
-	// Left pane: detected garments, rule list with enable toggles and preset binding.
-	if (ImGui::BeginChild("##FOSRules", ImVec2(ImGui::GetContentRegionAvail().x * 0.45f, 340), ImGuiChildFlags_Borders)) {
+	bool invalidateMatches = false;
+	bool presetChanged = false;
+	bool presetStructureChanged = false;
+	bool texturesDirty = false;
+
+	{
+		Util::SectionCard card("##FOSGeneral", ICON_TI_POWER, T(TKEY("sec.general"), "General"));
+		Util::SettingColumns columns("##FOSGeneralColumns", 2, 14.0f);
+		ImGui::Checkbox(T(TKEY("enabled"), "Enable Fabric Oil Sheen"), &settings.globalEnabled);
+		columns.Next();
+		ImGui::Checkbox(T(TKEY("player_only"), "Player only (hide NPCs)"), &settings.playerOnlyEffect);
+	}
+
+	// Preset sliders put their label to the right of the bar so long names stay readable in a narrow pane.
+	const auto drawSlider = [&](const char* label, float* value, float minValue, float maxValue, const char* format) {
+		Util::FitNextItemWithLabel(label);
+		if (ImGui::SliderFloat(label, value, minValue, maxValue, format, ImGuiSliderFlags_AlwaysClamp))
+			presetChanged = true;
+	};
+
+	const auto drawRulesPane = [&]() {
+		Util::SectionCard card("##FOSRulesCard", ICON_TI_BRUSH, T(TKEY("sec.garments"), "Garments & Rules"));
+
 		// Detected garments: what the character is currently wearing, with one click to
 		// turn a visible shape/texture into a matching rule.
-		if (ImGui::CollapsingHeader(T(TKEY("sec.detected"), "Detected Garments (equipped)"), ImGuiTreeNodeFlags_DefaultOpen)) {
-			ImGui::SameLine();
-			ImGui::TextDisabled("(%zu)", equippedArmors.size());
-			ImGui::SameLine();
-			if (ImGui::SmallButton(T(TKEY("rescan"), "Rescan"))) {
+		// ### keeps the header's open state when the equipped item count changes.
+		const std::string detectedLabel = std::format("{} ({})###FOSDetectedHeader", T(TKEY("sec.detected"), "Detected Garments (equipped)"), equippedArmors.size());
+		if (ImGui::CollapsingHeader(detectedLabel.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+			const char* rescanLabel = T(TKEY("rescan"), "Rescan");
+			BrowserUI::SameLineIfFits(Util::MeasureLabeledButton(Icons::TI(ICON_TI_REFRESH), rescanLabel));
+			if (Util::LabeledButton("##FOSRescan", Icons::TI(ICON_TI_REFRESH), rescanLabel))
 				ScanEquippedArmors();
-			}
-			if (equippedArmors.empty()) {
-				ImGui::TextDisabled("%s", T(TKEY("detected_hint"), "Nothing equipped. Switch to 3rd person / tfc to populate."));
-			}
+
+			if (equippedArmors.empty())
+				Util::SettingHint(T(TKEY("detected_hint"), "Nothing equipped. Switch to 3rd person / tfc to populate."), false);
+
 			for (const auto& entry : equippedArmors) {
 				ImGui::PushID(entry.slot);
-				if (ImGui::TreeNode(entry.name.empty() ? "(unnamed)" : entry.name.c_str())) {
+				if (ImGui::TreeNode(entry.name.empty() ? T(TKEY("unnamed"), "(unnamed)") : entry.name.c_str())) {
 					int partId = 0;
 					for (const auto& part : entry.parts) {
 						ImGui::PushID(partId++);
+						const float buttonSize = Util::IconButtonSize();
+						const float gap = ImGui::GetStyle().ItemSpacing.x;
+						ImGui::AlignTextToFramePadding();
 						ImGui::Bullet();
-						ImGui::TextUnformatted(part.shape.empty() ? "(unnamed shape)" : part.shape.c_str());
-						bool partHovered = ImGui::IsItemHovered();
-						if (!part.texture.empty()) {
-							ImGui::SameLine();
-							ImGui::TextDisabled("- %s", part.texture.c_str());
-							partHovered = partHovered || ImGui::IsItemHovered();
-						}
-						if (!part.normalTexture.empty()) {
-							ImGui::TextDisabled("  %s: %s", T(TKEY("field.normal"), "Normal"), part.normalTexture.c_str());
-						}
-						if (partHovered) {
-							hoverShape = part.shape;
-							hoverDiffuse = part.texture;
-						}
 						ImGui::SameLine();
-						if (ImGui::SmallButton(T(TKEY("add_rule"), "Add Rule"))) {
+						BrowserUI::EllipsizedText(part.shape.empty() ? T(TKEY("unnamed_shape"), "(unnamed shape)") : part.shape.c_str(),
+							std::max(1.0f, ImGui::GetContentRegionAvail().x - buttonSize - gap), ImGui::GetStyleColorVec4(ImGuiCol_Text));
+						bool partHovered = ImGui::IsItemHovered();
+						BrowserUI::RightAlign(buttonSize);
+						if (Util::IconButton("##FOSAddRuleFromPart", Icons::TI(ICON_TI_PLUS), T(TKEY("add_rule_tooltip"), "Add a rule for this part"))) {
 							TargetRule rule;
 							rule.displayName = part.shape.empty() ? part.texture : part.shape;
 							rule.shapeName = part.shape;
 							rule.diffuseFilter = part.texture;
 							rule.presetName = selected->name;
 							settings.rules.push_back(rule);
-							PruneMatchCache();
-							lastUploadedPreset = nullptr;
+							invalidateMatches = true;
+						}
+						if (!part.texture.empty()) {
+							BrowserUI::MetaText(part.texture.c_str());
+							partHovered = partHovered || ImGui::IsItemHovered();
+						}
+						if (!part.normalTexture.empty()) {
+							const std::string normalText = std::format("{}: {}", T(TKEY("field.normal"), "Normal"), part.normalTexture);
+							BrowserUI::MetaText(normalText.c_str());
+						}
+						if (partHovered) {
+							hoverShape = part.shape;
+							hoverDiffuse = part.texture;
 						}
 						ImGui::PopID();
 					}
@@ -1012,10 +1035,12 @@ void FabricOilSheen::DrawSettings()
 			}
 		}
 
-		static char search[128] = "";
-		ImGui::InputTextWithHint("##FOSSearch", T(TKEY("search_hint"), "Search shape / texture..."), search, sizeof(search));
+		static std::string search;
+		Util::SearchField("##FOSSearch", search, T(TKEY("search_hint"), "Search shape / texture..."), ImGui::GetContentRegionAvail().x, false);
 		static bool hideUnequipped = true;
 		ImGui::Checkbox(T(TKEY("hide_unequipped"), "Hide unequipped"), &hideUnequipped);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("hide_unequipped_tooltip"), "Hide rules that match no currently equipped garment"));
 		const std::string searchLower = Util::ToLower(search);
 
 		int shownRules = 0;
@@ -1032,70 +1057,76 @@ void FabricOilSheen::DrawSettings()
 				++i;
 				continue;
 			}
+			if (shownRules > 0)
+				ImGui::Separator();
 			++shownRules;
 
 			ImGui::PushID(static_cast<int>(i));
-			ImGui::Checkbox("##FOSRuleEnabled", &rule.enabled);
+			ImGui::AlignTextToFramePadding();
+			if (ImGui::Checkbox("##FOSRuleEnabled", &rule.enabled))
+				invalidateMatches = true;
 			ImGui::SameLine();
+			const float removeWidth = Util::IconButtonSize();
+			const float gap = ImGui::GetStyle().ItemSpacing.x;
 			std::string label = rule.displayName.empty() ? (rule.shapeName.empty() ? rule.diffuseFilter : rule.shapeName) : rule.displayName;
 			if (label.empty())
-				label = "(unnamed)";
-			ImGui::TextUnformatted(label.c_str());
+				label = T(TKEY("unnamed"), "(unnamed)");
+			BrowserUI::EllipsizedText(label.c_str(), std::max(1.0f, ImGui::GetContentRegionAvail().x - removeWidth - gap), ImGui::GetStyleColorVec4(ImGuiCol_Text));
 			bool ruleHovered = ImGui::IsItemHovered();
-			ImGui::TextDisabled("  %s: %s  %s: %s",
-				T(TKEY("field.shape"), "Shape"), rule.shapeName.c_str(),
-				T(TKEY("field.texture"), "Texture"), rule.diffuseFilter.c_str());
+			BrowserUI::RightAlign(removeWidth);
+			if (Util::IconButton("##FOSRemoveRule", Icons::TI(ICON_TI_TRASH), T(TKEY("remove_rule_tooltip"), "Remove this rule"), false, Util::DestructiveIconColor())) {
+				settings.rules.erase(settings.rules.begin() + static_cast<std::ptrdiff_t>(i));
+				invalidateMatches = true;
+				ImGui::PopID();
+				continue;
+			}
+			const std::string details = std::format("{}: {}   {}: {}",
+				T(TKEY("field.shape"), "Shape"), rule.shapeName,
+				T(TKEY("field.texture"), "Texture"), rule.diffuseFilter);
+			BrowserUI::MetaText(details.c_str());
 			ruleHovered = ruleHovered || ImGui::IsItemHovered();
 			if (ruleHovered) {
 				hoverShape = rule.shapeName;
 				hoverDiffuse = rule.diffuseFilter;
 			}
 
+			Util::FitNextItemWithLabel(T(TKEY("bound_preset"), "Bound Preset"));
 			if (ImGui::BeginCombo(T(TKEY("bound_preset"), "Bound Preset"), rule.presetName.c_str())) {
 				for (const auto& preset : settings.presets) {
 					const bool isSelected = preset.name == rule.presetName;
-					if (ImGui::Selectable(preset.name.c_str(), isSelected))
+					if (Util::Selectable(preset.name.c_str(), isSelected) && !isSelected) {
 						rule.presetName = preset.name;
+						invalidateMatches = true;
+					}
 					if (isSelected)
 						ImGui::SetItemDefaultFocus();
 				}
 				ImGui::EndCombo();
-			}
-
-			ImGui::SameLine();
-			if (ImGui::Button(T(TKEY("remove_rule"), "Remove"))) {
-				settings.rules.erase(settings.rules.begin() + static_cast<std::ptrdiff_t>(i));
-				PruneMatchCache();
-				lastUploadedPreset = nullptr;
-				ImGui::PopID();
-				continue;
 			}
 			ImGui::PopID();
 			++i;
 		}
 
 		if (shownRules == 0 && !settings.rules.empty())
-			ImGui::TextDisabled("%s", T(TKEY("no_visible_rules"), "No rules match currently equipped gear."));
+			Util::SettingHint(T(TKEY("no_visible_rules"), "No rules match currently equipped gear."), false);
 
-		if (ImGui::Button(T(TKEY("add_rule"), "Add Rule"))) {
+		if (Util::Button(T(TKEY("add_rule"), "Add Rule"), ImVec2(-1, 0))) {
 			TargetRule rule;
-			rule.displayName = "New Garment";
+			rule.displayName = T(TKEY("new_rule_name"), "New Garment");
 			rule.presetName = selected->name;
 			settings.rules.push_back(rule);
-			PruneMatchCache();
-			lastUploadedPreset = nullptr;
+			invalidateMatches = true;
 		}
-	}
-	ImGui::EndChild();
+	};
 
-	ImGui::SameLine();
+	const auto drawPresetPane = [&]() {
+		Util::SectionCard card("##FOSPresetCard", ICON_TI_ADJUSTMENTS_HORIZONTAL, T(TKEY("sec.preset"), "Preset & Tuning"));
 
-	// Right pane: preset management + 25 tuning sliders.
-	if (ImGui::BeginChild("##FOSPresets", ImVec2(0, 340), ImGuiChildFlags_Borders)) {
+		Util::FitNextItemWithLabel(T(TKEY("preset"), "Preset"));
 		if (ImGui::BeginCombo(T(TKEY("preset"), "Preset"), selectedPresetName)) {
 			for (auto& preset : settings.presets) {
 				const bool isSelected = preset.name == selectedPresetName;
-				if (ImGui::Selectable(preset.name.c_str(), isSelected)) {
+				if (Util::Selectable(preset.name.c_str(), isSelected)) {
 					std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", preset.name.c_str());
 					selected = &preset;
 				}
@@ -1105,72 +1136,94 @@ void FabricOilSheen::DrawSettings()
 			ImGui::EndCombo();
 		}
 
-		static char newPresetName[128] = "";
-		ImGui::InputTextWithHint("##FOSNewPreset", T(TKEY("new_preset_hint"), "New preset name..."), newPresetName, sizeof(newPresetName));
-		ImGui::SameLine();
-		if (ImGui::Button(T(TKEY("clone_preset"), "Clone")) && newPresetName[0] != '\0') {
-			Preset clone = *selected;
-			clone.name = newPresetName;
-			settings.presets.push_back(clone);
-			std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", clone.name.c_str());
-			selected = &settings.presets.back();
-			newPresetName[0] = '\0';
+		static std::string newPresetName;
+		const char* cloneLabel = T(TKEY("clone_preset"), "Clone");
+		const char* deleteLabel = T(TKEY("delete_preset"), "Delete");
+		const float padding = ImGui::GetStyle().FramePadding.x * 2.0f;
+		const float cloneWidth = ImGui::CalcTextSize(cloneLabel).x + padding;
+		const float deleteWidth = ImGui::CalcTextSize(deleteLabel).x + padding;
+		const float spacing = ImGui::GetStyle().ItemSpacing.x;
+		ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 8.0f, ImGui::GetContentRegionAvail().x - cloneWidth - deleteWidth - spacing * 2.0f));
+		ImGui::InputTextWithHint("##FOSNewPreset", T(TKEY("new_preset_hint"), "New preset name..."), &newPresetName);
+		const bool missingName = newPresetName.empty();
+		BrowserUI::SameLineIfFits(cloneWidth);
+		{
+			const Util::DisableGuard disable(missingName);
+			if (Util::Button(cloneLabel) && !missingName) {
+				Preset clone = *selected;
+				clone.name = newPresetName;
+				settings.presets.push_back(std::move(clone));
+				std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", settings.presets.back().name.c_str());
+				newPresetName.clear();
+				// push_back may have reallocated presets, so re-resolve the pointer before it is read again.
+				selected = findSelectedPreset();
+				invalidateMatches = true;
+				presetStructureChanged = true;
+			}
 		}
-		ImGui::SameLine();
-		if (ImGui::Button(T(TKEY("delete_preset"), "Delete")) && settings.presets.size() > 1) {
-			const std::string deleted = selected->name;
-			settings.presets.erase(std::remove_if(settings.presets.begin(), settings.presets.end(),
-								   [&](const Preset& p) { return p.name == deleted; }),
-				settings.presets.end());
-			for (auto& rule : settings.rules)
-				if (rule.presetName == deleted)
-					rule.presetName = settings.presets.front().name;
-			std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", settings.presets.front().name.c_str());
-			selected = &settings.presets.front();
+		if (missingName)
+			Util::AddTooltip(T(TKEY("clone_needs_name"), "Enter a preset name first"), Util::kTooltipWhenDisabled);
+
+		const bool canDelete = settings.presets.size() > 1;
+		BrowserUI::SameLineIfFits(deleteWidth);
+		{
+			const Util::DisableGuard disable(!canDelete);
+			if (Util::ErrorButton(deleteLabel) && canDelete) {
+				const std::string deleted = selected->name;
+				settings.presets.erase(std::remove_if(settings.presets.begin(), settings.presets.end(),
+										   [&](const Preset& p) { return p.name == deleted; }),
+					settings.presets.end());
+				for (auto& rule : settings.rules)
+					if (rule.presetName == deleted)
+						rule.presetName = settings.presets.front().name;
+				std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", settings.presets.front().name.c_str());
+				selected = findSelectedPreset();
+				invalidateMatches = true;
+				presetStructureChanged = true;
+			}
 		}
-		if (ImGui::Button(T(TKEY("apply_all"), "Apply to All"))) {
-			for (auto& rule : settings.rules)
-				rule.presetName = selected->name;
-			PruneMatchCache();
-			lastUploadedPreset = nullptr;
-		}
+		if (!canDelete)
+			Util::AddTooltip(T(TKEY("delete_needs_two"), "At least one preset must remain"), Util::kTooltipWhenDisabled);
 
 		// Refresh pointer after any structural edit above.
-		selected = nullptr;
-		for (auto& preset : settings.presets)
-			if (preset.name == selectedPresetName) {
-				selected = &preset;
-				break;
-			}
-		if (!selected)
-			selected = &settings.presets.front();
+		selected = findSelectedPreset();
+		if (selected->name != selectedPresetName)
+			std::snprintf(selectedPresetName, sizeof(selectedPresetName), "%s", selected->name.c_str());
 
-		if (ImGui::CollapsingHeader(T(TKEY("sec.specular"), "Oil Sheen & Anisotropic Specular"))) {
-			ImGui::SliderFloat(T(TKEY("s.spec_gain"), "Direct Specular Gain"), &selected->specularGain, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.fine_reflection"), "Fine Reflection Gain"), &selected->fineReflectionGain, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.broad_reflection"), "Broad Reflection Gain"), &selected->broadReflectionGain, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.env_gain"), "Environment Gain"), &selected->environmentGain, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.fine_roughness"), "Fine Roughness"), &selected->fineRoughness, 0.055f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.broad_roughness"), "Broad Roughness"), &selected->broadRoughness, 0.055f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.fine_weight"), "Fine Lobe Weight"), &selected->fineWeight, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.anisotropy"), "Anisotropy"), &selected->anisotropy, -0.98f, 0.98f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.fiber_rotation"), "Fiber Rotation (degrees)"), &selected->fiberRotationDegrees, -360.0f, 360.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.native_specular"), "Native Specular (F0)"), &selected->nativeSpecular, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+		if (Util::Button(T(TKEY("apply_all"), "Apply to All"))) {
+			for (auto& rule : settings.rules)
+				rule.presetName = selected->name;
+			invalidateMatches = true;
+		}
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", T(TKEY("apply_all_tooltip"), "Bind every rule to this preset"));
+
+		if (ImGui::CollapsingHeader(T(TKEY("sec.specular"), "Oil Sheen & Anisotropic Specular"), ImGuiTreeNodeFlags_DefaultOpen)) {
+			drawSlider(T(TKEY("s.spec_gain"), "Direct Specular Gain"), &selected->specularGain, 0.0f, 20.0f, "%.2f");
+			drawSlider(T(TKEY("s.fine_reflection"), "Fine Reflection Gain"), &selected->fineReflectionGain, 0.0f, 20.0f, "%.2f");
+			drawSlider(T(TKEY("s.broad_reflection"), "Broad Reflection Gain"), &selected->broadReflectionGain, 0.0f, 20.0f, "%.2f");
+			drawSlider(T(TKEY("s.env_gain"), "Environment Gain"), &selected->environmentGain, 0.0f, 20.0f, "%.2f");
+			drawSlider(T(TKEY("s.fine_roughness"), "Fine Roughness"), &selected->fineRoughness, 0.055f, 1.0f, "%.3f");
+			drawSlider(T(TKEY("s.broad_roughness"), "Broad Roughness"), &selected->broadRoughness, 0.055f, 1.0f, "%.3f");
+			drawSlider(T(TKEY("s.fine_weight"), "Fine Lobe Weight"), &selected->fineWeight, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.anisotropy"), "Anisotropy"), &selected->anisotropy, -0.98f, 0.98f, "%.2f");
+			drawSlider(T(TKEY("s.fiber_rotation"), "Fiber Rotation (degrees)"), &selected->fiberRotationDegrees, -360.0f, 360.0f, "%.1f");
+			drawSlider(T(TKEY("s.native_specular"), "Native Specular (F0)"), &selected->nativeSpecular, 0.0f, 1.0f, "%.3f");
 		}
 		if (ImGui::CollapsingHeader(T(TKEY("sec.alpha"), "Albedo, Normal & Opacity"))) {
-			ImGui::SliderFloat(T(TKEY("s.fresnel_base"), "Fresnel Base Opacity"), &selected->fresnelBaseOpacity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.fresnel"), "Fresnel Opacity"), &selected->fresnelOpacity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.edge_str"), "Edge Opacity Strength"), &selected->edgeOpacityStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.edge_pow"), "Edge Opacity Power"), &selected->edgeOpacityPower, 0.25f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.edge_max"), "Edge Max Optical Path"), &selected->edgeOpacityMaxPath, 1.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.front_scale"), "Front Opacity Scale"), &selected->frontOpacityScale, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.opacity_exp"), "Opacity Exponent"), &selected->opacityExponent, 0.25f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			drawSlider(T(TKEY("s.fresnel_base"), "Fresnel Base Opacity"), &selected->fresnelBaseOpacity, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.fresnel"), "Fresnel Opacity"), &selected->fresnelOpacity, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.edge_str"), "Edge Opacity Strength"), &selected->edgeOpacityStrength, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.edge_pow"), "Edge Opacity Power"), &selected->edgeOpacityPower, 0.25f, 8.0f, "%.2f");
+			drawSlider(T(TKEY("s.edge_max"), "Edge Max Optical Path"), &selected->edgeOpacityMaxPath, 1.0f, 16.0f, "%.2f");
+			drawSlider(T(TKEY("s.front_scale"), "Front Opacity Scale"), &selected->frontOpacityScale, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.opacity_exp"), "Opacity Exponent"), &selected->opacityExponent, 0.25f, 16.0f, "%.2f");
 		}
 		if (ImGui::CollapsingHeader(T(TKEY("sec.finish"), "Finish & Performance"))) {
-			ImGui::SliderFloat(T(TKEY("s.black_dye"), "Black Dye"), &selected->blackDye, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.base_gain"), "Base Gain"), &selected->baseGain, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.normal_str"), "Normal Strength"), &selected->normalStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.spec_aa"), "Specular AA Strength"), &selected->specularAA, 0.0f, 20.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			drawSlider(T(TKEY("s.black_dye"), "Black Dye"), &selected->blackDye, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.base_gain"), "Base Gain"), &selected->baseGain, 0.0f, 20.0f, "%.2f");
+			drawSlider(T(TKEY("s.normal_str"), "Normal Strength"), &selected->normalStrength, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.spec_aa"), "Specular AA Strength"), &selected->specularAA, 0.0f, 20.0f, "%.2f");
 		}
 		if (ImGui::CollapsingHeader(T(TKEY("sec.textures"), "Attached Textures"))) {
 			if (!customNormalsScanned)
@@ -1179,51 +1232,84 @@ void FabricOilSheen::DrawSettings()
 			const std::string noneLabel = T(TKEY("none"), "<none>");
 			const std::string currentFile = selected->knitCustomPath.empty() ? noneLabel :
 			                                                                       Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(selected->knitCustomPath).filename());
+			Util::FitNextItemWithLabel(T(TKEY("knit_texture"), "Weave Normal Texture"));
 			if (ImGui::BeginCombo(T(TKEY("knit_texture"), "Weave Normal Texture"), currentFile.c_str())) {
-				if (ImGui::Selectable(noneLabel.c_str(), selected->knitCustomPath.empty())) {
+				const std::string searchText = Util::DrawComboSearchInput("##FOSKnitSearch");
+				const auto matches = [&](const std::string& a_text) {
+					return searchText.empty() || Util::StringMatchesSearch(a_text, searchText);
+				};
+				if (matches(noneLabel) && Util::Selectable(noneLabel.c_str(), selected->knitCustomPath.empty())) {
 					selected->knitCustomPath.clear();
 					presetKnitSnapshots.erase(selected->name);
+					texturesDirty = true;
+					Util::ClearComboSearch("##FOSKnitSearch");
 				}
 				for (const auto& file : customNormals) {
+					if (!matches(file))
+						continue;
 					const bool isSelected = currentFile == file;
-					if (ImGui::Selectable(file.c_str(), isSelected)) {
+					if (Util::Selectable(file.c_str(), isSelected)) {
 						selected->knitCustomPath = Util::PathHelpers::ToGenericUtf8(kKnitCustomFolder / Util::PathHelpers::FromUtf8(file));
 						presetKnitSnapshots.erase(selected->name);
+						texturesDirty = true;
+						Util::ClearComboSearch("##FOSKnitSearch");
 					}
 					if (isSelected)
 						ImGui::SetItemDefaultFocus();
 				}
 				ImGui::EndCombo();
+			} else {
+				Util::ClearComboSearch("##FOSKnitSearch");
 			}
-			ImGui::SameLine();
-			if (ImGui::SmallButton(T(TKEY("refresh_textures"), "Refresh"))) {
+
+			const char* refreshLabel = T(TKEY("refresh_textures"), "Refresh");
+			BrowserUI::SameLineIfFits(Util::MeasureLabeledButton(Icons::TI(ICON_TI_REFRESH), refreshLabel));
+			if (Util::LabeledButton("##FOSRefreshTextures", Icons::TI(ICON_TI_REFRESH), refreshLabel)) {
 				RefreshCustomNormals();
+				texturesDirty = true;
 			}
-			ImGui::SliderFloat(T(TKEY("s.knit_strength"), "Weave Normal Strength"), &selected->knitStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.knit_scale"), "Weave Scale"), &selected->knitScale, 0.01f, 10.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.knit_rotation"), "Weave Rotation (degrees)"), &selected->knitRotationDegrees, -360.0f, 360.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::SliderFloat(T(TKEY("s.knit_target_std"), "Weave Normal Strength Target"), &selected->knitTargetStd, 0.01f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+
+			drawSlider(T(TKEY("s.knit_strength"), "Weave Normal Strength"), &selected->knitStrength, 0.0f, 1.0f, "%.2f");
+			drawSlider(T(TKEY("s.knit_scale"), "Weave Scale"), &selected->knitScale, 0.01f, 10.0f, "%.2f");
+			drawSlider(T(TKEY("s.knit_rotation"), "Weave Rotation (degrees)"), &selected->knitRotationDegrees, -360.0f, 360.0f, "%.1f");
+			drawSlider(T(TKEY("s.knit_target_std"), "Weave Normal Strength Target"), &selected->knitTargetStd, 0.01f, 1.0f, "%.3f");
 			// Reload the processed weave only after the value is committed, not on every drag frame.
 			if (ImGui::IsItemDeactivatedAfterEdit()) {
 				presetKnitSnapshots.erase(selected->name);
 				presetKnitTextures.erase(selected->name);
+				texturesDirty = true;
 			}
-			ImGui::Checkbox(T(TKEY("s.knit_flip_y"), "Flip Weave Y"), &selected->knitFlipY);
-			ImGui::SliderFloat(T(TKEY("s.ao_strength"), "Weave AO Strength"), &selected->aoStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::TextDisabled("%s", T(TKEY("textures_hint"), "Custom weave normals are loaded from Data/Shaders/Stocking/Custom."));
-		}
+			if (ImGui::Checkbox(T(TKEY("s.knit_flip_y"), "Flip Weave Y"), &selected->knitFlipY))
+				presetChanged = true;
 
-		// Editing a preset can change the current-pass CB only on the next draw;
-		// invalidate the match cache so newly bound presets take effect immediately.
+			drawSlider(T(TKEY("s.ao_strength"), "Weave AO Strength"), &selected->aoStrength, 0.0f, 1.0f, "%.2f");
+			Util::SettingHint(T(TKEY("textures_hint"), "Custom weave normals are loaded from Data/Shaders/Stocking/Custom."), false);
+		}
+	};
+
+	const float minPaneWidth = ImGui::GetFontSize() * 22.0f;
+	const bool sideBySide = ImGui::GetContentRegionAvail().x >= minPaneWidth * 2.0f + ImGui::GetStyle().CellPadding.x;
+	if (sideBySide && ImGui::BeginTable("##FOSPanes", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX | ImGuiTableFlags_BordersInnerV)) {
+		ImGui::TableNextColumn();
+		drawRulesPane();
+		ImGui::TableNextColumn();
+		drawPresetPane();
+		ImGui::EndTable();
+	} else {
+		drawRulesPane();
+		drawPresetPane();
+	}
+
+	if (invalidateMatches) {
 		PruneMatchCache();
 		lastUploadedPreset = nullptr;
 	}
-	ImGui::EndChild();
+	if (presetChanged || presetStructureChanged || texturesDirty) {
+		lastUploadedPreset = nullptr;
+		SyncPresetTextures();
+	}
 
-	SyncPresetTextures();
-
-	ImGui::Spacing();
-	ImGui::TextDisabled("%s", T(TKEY("help"), "Add a rule with a shape or texture substring, then bind a preset to it."));
+	Util::SettingHint(T(TKEY("help"), "Add a rule with a shape or texture substring, then bind a preset to it."), false);
 }
 
 void FabricOilSheen::PostPostLoad()
