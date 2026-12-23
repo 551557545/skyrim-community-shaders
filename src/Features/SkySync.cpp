@@ -13,6 +13,8 @@
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkySync::Settings,
 	Enabled,
+	OverrideSkyNorth,
+	SkyNorthAngle,
 	UseAlternateSunPath,
 	MoonLightSource,
 	SunPath,
@@ -115,6 +117,12 @@ void SkySync::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("crescent_intensity"), "Crescent Intensity"), &settings.CrescentMoonIntensity, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat(T(TKEY("full_moon_intensity"), "Full Moon Intensity"), &settings.FullMoonIntensity, 0.0f, 1.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 
+	ImGui::Checkbox(T(TKEY("override_sky_north"), "Override Sky North"), &settings.OverrideSkyNorth);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("override_sky_north_tooltip"), "Set the north heading for the sky and its lighting. The compass keeps the cell's original north."));
+	if (settings.OverrideSkyNorth)
+		ImGui::SliderFloat(T(TKEY("sky_north_angle"), "Sky North Angle"), &settings.SkyNorthAngle, 0.0f, 360.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
+
 	if (ImGui::TreeNodeEx(T(TKEY("disabled_worldspaces"), "Disabled Worldspaces"), ImGuiTreeNodeFlags_None)) {
 		Util::TextUnformattedDisabled(T(TKEY("disabled_worldspaces_hint"), "Sky Sync leaves lighting to vanilla in these worldspaces."));
 
@@ -131,6 +139,7 @@ void SkySync::LoadSettings(json& o_json)
 		const std::scoped_lock lock(worldspaceListMutex);
 		settings = o_json;
 	}
+	settings.SkyNorthAngle = std::clamp(settings.SkyNorthAngle, 0.0f, 360.0f);
 	settings.MoonLightSource = std::clamp(settings.MoonLightSource, static_cast<int32_t>(MoonLightSource::Brightest), static_cast<int32_t>(MoonLightSource::Secunda));
 	settings.SunPath = std::clamp(settings.SunPath, static_cast<int32_t>(SunPath::Southern), static_cast<int32_t>(SunPath::Custom));
 	settings.CustomAngle = std::clamp(settings.CustomAngle, -90.0f, 90.0f);
@@ -381,13 +390,13 @@ bool SkySync::Update(const RE::Sky* sky)
 												 cell->GetRuntimeData().worldSpace != currentCellWorldspace);
 		// Crossing exterior cells must not cut a sun/moon fade short; only a new space or a first cell snaps it
 		resetTransition = !prevCell || resetFaderForCellChange;
-		if (cell)
-			SetSkyRotation(sky, cell);
-		else
+		if (!cell)
 			currentCell = nullptr;  // keep the cache in sync so a cell-less frame doesn't reset every frame
 		if (resetFaderForCellChange)
 			shadowFader.Reset();
 	}
+	if (cell)
+		SetSkyRotation(sky, cell);
 	if (cellChanged || worldspaceListChanged.exchange(false))
 		worldspaceDisabled = IsWorldspaceDisabled(currentCellWorldspace);
 
@@ -601,14 +610,18 @@ void SkySync::SetSunAngle()
 
 void SkySync::SetSkyRotation(const RE::Sky* sky, RE::TESObjectCELL* cell)
 {
-	// If the interior cell isn't initialised it won't have the north rotation extra data ready, skip for a frame
-	if (cell->IsInteriorCell() && cell->cellState == static_cast<RE::TESObjectCELL::CellState>(0))
-		return;
+	if (cell != currentCell) {
+		// If the interior cell isn't initialised it won't have the north rotation extra data ready, skip for a frame
+		if (cell->IsInteriorCell() && cell->cellState == static_cast<RE::TESObjectCELL::CellState>(0))
+			return;
 
-	currentCell = cell;
-	currentCellInterior = cell->IsInteriorCell();
-	currentCellWorldspace = cell->GetRuntimeData().worldSpace;
-	const float rotation = cell->GetNorthRotation();
+		currentCell = cell;
+		currentCellInterior = cell->IsInteriorCell();
+		currentCellWorldspace = cell->GetRuntimeData().worldSpace;
+		cellNorthRotation = cell->GetNorthRotation();
+	}
+	// A north marker's Z angle has the opposite sign to the cell's north rotation.
+	const float rotation = settings.OverrideSkyNorth ? -DirectX::XMConvertToRadians(settings.SkyNorthAngle) : cellNorthRotation;
 	if (rotation == currentSkyRotation)
 		return;
 

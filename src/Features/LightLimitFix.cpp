@@ -14,6 +14,7 @@
 #include "State.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Logging.h"
+#include "Utils/VersionedRelocation.h"
 
 #include <bit>
 #include <numbers>
@@ -654,6 +655,7 @@ void LightLimitFix::UpdateLights()
 	static eastl::vector<LightData> lightsData;
 	lightsData.clear();
 	lightsData.reserve(MAX_LIGHTS);
+	sceneLights.clear();
 
 	// Process point lights
 
@@ -670,15 +672,27 @@ void LightLimitFix::UpdateLights()
 		light.roomFlags.SetBit(roomIndex, 1);
 	};
 
+	// A held torch's light hangs under the player's third- or first-person 3D.
+	auto* player = RE::PlayerCharacter::GetSingleton();
+	const RE::NiAVObject* playerRoots[2] = { player ? player->Get3D(false) : nullptr, player ? player->Get3D(true) : nullptr };
+	auto isPlayerAttached = [&](const RE::NiAVObject* a_object) {
+		for (auto* parent = a_object->parent; parent; parent = parent->parent)
+			if (parent == playerRoots[0] || parent == playerRoots[1])
+				return true;
+		return false;
+	};
+
 	auto addLight = [&](const RE::NiPointer<RE::BSLight>& e) {
 		if (auto bsLight = e.get()) {
 			if (auto niLight = bsLight->light.get()) {
 				if (IsValidLight(bsLight)) {
 					auto light = ProcessLight(bsLight, niLight);
 
-					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow, LightFlags::NoWater);
+					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow, LightFlags::NoWater, LightFlags::PlayerAttached);
 					if (!bsLight->affectWater)
 						light.lightFlags.set(LightFlags::NoWater);
+					if (isPlayerAttached(niLight))
+						light.lightFlags.set(LightFlags::PlayerAttached);
 					// A shadow light's lodDimmer is zeroed past the shadow distance, which would drop demoted lights; use the light LOD fade instead.
 					if (bsLight->IsShadowLight() && IsLocalShadowCacheActive()) {
 						const float radius = niLight->GetLightRuntimeData().radius.x;
@@ -727,6 +741,7 @@ void LightLimitFix::UpdateLights()
 
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
 						lightsData.push_back(light);
+						sceneLights.push_back(niLight);
 					}
 				}
 			}
@@ -1341,7 +1356,7 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		const float flickerAmplitude = newLight || flickerLighFormId != caster->flickerLighFormId ? GetFlickerAmplitude(niLight) : caster->flickerAmplitude;
 		RE::NiPoint3 origin = niLight->world.translate;
 		bool pinned = false;
-		if (flickerAmplitude > 0.0f && niLight->parent) {
+		if (localShadowPinInstalled && flickerAmplitude > 0.0f && niLight->parent) {
 			const auto& parentWorld = niLight->parent->world;
 			const float reach = flickerAmplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + 1.0f;
 			if (parentWorld.translate.GetSquaredDistance(origin) <= reach * reach) {
@@ -1573,10 +1588,11 @@ float LightLimitFix::GetFlickerAmplitude(RE::NiLight* a_niLight)
 	if (runtimeData->flags.none(LightFlags::Initialised) || !runtimeData->lighFormId)
 		return 0.0f;
 	const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(runtimeData->lighFormId);
-	if (!ligh || !ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kFlickerSlow, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
+	// The game never moves a kFlickerSlow light.
+	if (!ligh || !ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
 		return 0.0f;
-	const float amplitude = ligh->data.flickerMovementAmplitude;
-	return std::isfinite(amplitude) && amplitude > 0.0f ? amplitude : 0.0f;
+	const float amplitude = std::abs(ligh->data.flickerMovementAmplitude);
+	return std::isfinite(amplitude) ? amplitude : 0.0f;
 }
 
 void LightLimitFix::ReleaseLocalShadowResources()
@@ -2047,6 +2063,15 @@ bool LightLimitFix::Hooks::BSShadowFrustumLight_UpdateCamera::thunk(RE::BSShadow
 	return lightLimitFix.FilterLocalShadowCaster(This, a_camera, result);
 }
 
+void LightLimitFix::Hooks::ShadowSceneNode_EnableLight::thunk(RE::ShadowSceneNode* This, RE::BSShadowLight* a_light)
+{
+	RE::NiPoint3 saved;
+	auto* pinned = globals::features::lightLimitFix.PinLocalShadowOrigin(a_light, saved);
+	func(This, a_light);
+	if (pinned)
+		pinned->world.translate = saved;
+}
+
 void LightLimitFix::Hooks::Install()
 {
 	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
@@ -2068,6 +2093,14 @@ void LightLimitFix::Hooks::InstallLocalShadows()
 	stl::write_vfunc<0x10, BSShadowParabolicLight_UpdateCamera>(RE::VTABLE_BSShadowParabolicLight[0]);
 	stl::write_vfunc<0x10, BSShadowFrustumLight_UpdateCamera>(RE::VTABLE_BSShadowFrustumLight[0]);
 	stl::detour_thunk<Main_RenderFirstPersonView>(REL::RelocationID(100411, 107129));
+
+	const auto enableLightCall = REL::RelocationID(100419, 107137).address() + Util::VersionedRelocation::Select(0x259, 0x259, 0x239);
+	if (Util::VersionedRelocation::IsCallHookedByPlugin(enableLightCall) || Util::VersionedRelocation::IsCallTo(enableLightCall, REL::RelocationID(99708, 106342).address())) {
+		stl::write_thunk_call<ShadowSceneNode_EnableLight>(enableLightCall);
+		globals::features::lightLimitFix.localShadowPinInstalled = true;
+	} else {
+		logger::warn("[LLF] Unexpected code at the shadow light enable call, flickering shadows are not pinned");
+	}
 
 	logger::info("[LLF] Installed local shadow hooks");
 }

@@ -74,10 +74,11 @@ public:
 		PortalStrict = (1 << 0),
 		Shadow = (1 << 1), /**< Has an engine shadow mask channel (shadowMaskIndex). */
 		Simple = (1 << 2),
-		ShadowCaster = (1 << 3), /**< Is a BSShadowLight, whether or not it has shadow data this frame. */
-		LocalShadow = (1 << 4),  /**< Has a cached local shadow slice (localShadowIndex). */
-		Lightning = (1 << 5),    /**< Current-frame source; excluded from fog's light history. */
-		NoWater = (1 << 6),      /**< BSLight::affectWater is off, so water skips it. */
+		ShadowCaster = (1 << 3),   /**< Is a BSShadowLight, whether or not it has shadow data this frame. */
+		LocalShadow = (1 << 4),    /**< Has a cached local shadow slice (localShadowIndex). */
+		Lightning = (1 << 5),      /**< Current-frame source; excluded from fog's light history. */
+		NoWater = (1 << 6),        /**< BSLight::affectWater is off, so water skips it. */
+		PlayerAttached = (1 << 7), /**< Under the player's 3D (a held torch); excluded from local contact shadows. */
 
 		Initialised = (1 << 8),
 		Disabled = (1 << 9),
@@ -302,6 +303,8 @@ public:
 	eastl::unique_ptr<Buffer> lightGrid = nullptr;
 
 	std::uint32_t lightCount = 0;
+	/** @brief Scene lights at the start of the lights buffer, in its order. The entries after them have no NiLight. Valid within the frame. */
+	std::vector<RE::NiLight*> sceneLights;
 	std::uint32_t particleLightCount = 0;
 	float lightsNear = 1;
 	float lightsFar = 16384;
@@ -377,6 +380,7 @@ public:
 	ankerl::unordered_dense::map<RE::FormID, RE::NiPoint3> localShadowActorHistoryNext;
 	bool localShadowSelecting = false;
 	bool localShadowHooksInstalled = false;
+	bool localShadowPinInstalled = false;  ///< The EnableLight call hook is in place, so flickering casters are pinned for both EnableLight and UpdateCamera.
 	/** @brief True inside the first-person pass, which rebases posAdjust, so shaders take the world eye from WorldEyePosition. */
 	bool localShadowFirstPersonPass = false;
 	uint32_t localShadowFrame = 0;
@@ -436,9 +440,9 @@ public:
 	 * @return The result the engine should see.
 	 */
 	bool FilterLocalShadowCaster(RE::BSShadowLight* a_light, const RE::NiCamera* a_camera, bool a_result);
-	/** @brief Moves a flickering caster's light to its rest position for UpdateCamera; returns the light to restore from a_saved, or nullptr. */
+	/** @brief Moves a flickering caster's light to its rest position for UpdateCamera and EnableLight; returns the light to restore from a_saved, or nullptr. */
 	RE::NiLight* PinLocalShadowOrigin(RE::BSShadowLight* a_light, RE::NiPoint3& a_saved);
-	/** @brief Movement amplitude of a light whose LIGH flickers or pulses, 0 otherwise. */
+	/** @brief Movement amplitude of a light whose LIGH flickers or pulses, 0 otherwise. Slow flicker never moves the light, and the sign of the LIGH value is ignored. */
 	static float GetFlickerAmplitude(RE::NiLight* a_niLight);
 	/** @brief Copies this frame's engine shadow map slices into the cache and uploads the projection data. */
 	void CopyLocalShadowMaps();
@@ -574,6 +578,13 @@ public:
 		struct BSShadowFrustumLight_UpdateCamera
 		{
 			static bool thunk(RE::BSShadowLight* This, const RE::NiCamera* a_camera);
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		/** @brief The EnableLight call in CalculateActiveShadowCasterLights; enables a flickering caster at its pinned origin, as UpdateCamera renders it. */
+		struct ShadowSceneNode_EnableLight
+		{
+			static void thunk(RE::ShadowSceneNode* This, RE::BSShadowLight* a_light);
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
