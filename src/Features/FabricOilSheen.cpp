@@ -111,7 +111,7 @@ namespace
 
 	const std::filesystem::path kKnitCustomFolder = std::filesystem::path(L"Data") / L"Shaders" / L"Stocking" / L"Custom";
 
-	/** @brief Uploaded at t104: texel 0 = knit strength, knit scale, rotation (rad), AO strength. */
+	/** @brief Uploaded at t99: texel 0 = knit strength, knit scale, rotation (rad), AO strength. */
 	std::array<float, 32> BuildPresetDataValues(const FabricOilSheen::Preset& a_preset)
 	{
 		std::array<float, 32> values{};
@@ -346,22 +346,27 @@ FabricOilSheen::CbData FabricOilSheen::MakeCbData(const Preset& a_preset, bool a
 
 void FabricOilSheen::SetupResources()
 {
-	oilCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CbData>(), "FabricOilSheenCB");
-	oilCBDisabled = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CbData>(), "FabricOilSheenCBDisabled");
+	// One float4 per element: the shader declares StructuredBuffer<float4> (stride 16),
+	// and CbData is 8 contiguous float4s, so element i reads field i.
+	static_assert(sizeof(CbData) == sizeof(float4) * 8);
+	oilSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float4>(8u, true), 8u, "FabricOilSheenParams");
+	oilSB->CreateSRV();
+	oilSBDisabled = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float4>(8u, true), 8u, "FabricOilSheenParamsDisabled");
+	oilSBDisabled->CreateSRV();
 
 	// The disabled buffer is immutable after setup: Enabled=0 makes every shader
 	// branch short-circuit, so unmatched passes only pay for one pointer swap.
 	Preset disabled{};
 	const CbData disabledData = MakeCbData(disabled, false, 0.0f);
-	oilCBDisabled->Update(disabledData);
+	oilSBDisabled->Update(&disabledData, sizeof(CbData));
 
 	currentCB = disabledData;
-	oilCB->Update(currentCB);
+	oilSB->Update(&currentCB, sizeof(CbData));
 	lastUploadedPreset = nullptr;
 	lastUploadedEnabled = false;
 
 	// Attached textures are recreated with the device. A 1x1 neutral weave normal
-	// (alpha = AO mask 0) keeps t107 defined when a preset has no custom weave.
+	// (alpha = AO mask 0) keeps t101 defined when a preset has no custom weave.
 	presetDataTextures.clear();
 	presetKnitTextures.clear();
 	presetDataSnapshots.clear();
@@ -407,28 +412,23 @@ void FabricOilSheen::ClearShaderCache()
 	// No compile-time shader resources owned by this feature.
 }
 
-void FabricOilSheen::SetShaderResources()
-{
-	if (!loaded || !oilCB || !oilCBDisabled)
-		return;
-	// Always bind a valid buffer so unmatched draws cannot inherit stale Enabled=1.
-	auto* context = globals::d3d::context;
-	ID3D11Buffer* cb = currentEnabled ? oilCB->CB() : oilCBDisabled->CB();
-	context->PSSetConstantBuffers(13, 1, &cb);
-}
-
 void FabricOilSheen::BindPassTextures()
 {
-	// Attached textures are only bound for matched passes: t104 parameter data texture,
-	// t107 custom weave normal. Other passes keep stale slots, which their shaders never read.
-	if (!currentEnabled)
+	// The preset buffer (t100) is bound for every pass so unmatched draws cannot inherit
+	// stale Enabled=1. Attached textures (t99 parameter data, t101 custom weave normal)
+	// are only bound for matched passes.
+	if (!loaded || !oilSB || !oilSBDisabled)
 		return;
 	auto* context = globals::d3d::context;
+	ID3D11ShaderResourceView* oilSrv = (currentEnabled ? oilSB : oilSBDisabled)->SRV(0);
+	context->PSSetShaderResources(100, 1, &oilSrv);
+	if (!currentEnabled)
+		return;
 	ID3D11ShaderResourceView* dataSrv = currentDataTexture ? currentDataTexture->srv.get() : nullptr;
-	context->PSSetShaderResources(104, 1, &dataSrv);
+	context->PSSetShaderResources(99, 1, &dataSrv);
 	const Texture2D* knit = currentKnitTexture ? currentKnitTexture : knitNeutral.get();
 	ID3D11ShaderResourceView* knitSrv = knit ? knit->srv.get() : nullptr;
-	context->PSSetShaderResources(107, 1, &knitSrv);
+	context->PSSetShaderResources(101, 1, &knitSrv);
 }
 
 namespace
@@ -914,8 +914,8 @@ void FabricOilSheen::UpdateForPass(RE::BSRenderPass* a_pass)
 		return;
 
 	currentCB = MakeCbData(*preset, true, globals::state->timer, highlighted ? 1.0f : 0.0f);
-	if (oilCB)
-		oilCB->Update(currentCB);
+	if (oilSB)
+		oilSB->Update(&currentCB, sizeof(CbData));
 	lastUploadedPreset = preset;
 	lastUploadedEnabled = true;
 	lastUploadedHighlighted = highlighted;

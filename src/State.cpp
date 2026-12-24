@@ -19,7 +19,6 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
-#include "Features/FabricOilSheen.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
 #include "Features/InteriorSun.h"
@@ -241,9 +240,6 @@ void State::Draw(bool a_isCompute)
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
 		}
-
-		if (globals::features::fabricOilSheen.loaded)
-			globals::features::fabricOilSheen.SetShaderResources();
 
 		// Last, so the bake's target, viewport and shaders replace whatever the hooks above bound.
 		if (globals::features::extendedMaterials.loaded) {

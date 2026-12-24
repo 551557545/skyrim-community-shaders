@@ -15,9 +15,11 @@
 /**
  * @brief Per-garment oil sheen / anisotropic specular effect for translucent fabric.
  *
- * Ported from StockOilSKSE (author: user). The feature owns an independent constant
- * buffer at register b13 because each equipped garment can bind a different preset,
- * which requires per-draw CB switching instead of the shared per-frame FeatureData CB.
+ * Ported from StockOilSKSE (author: user). The feature owns an independent per-draw
+ * resource at t100 (structured buffer) because each equipped garment can bind a different
+ * preset, which requires per-draw switching instead of the shared per-frame FeatureData CB.
+ * A structured buffer is used instead of a constant buffer bank so it cannot collide with
+ * LodTerrain (b13), WindowShadow (t104/t107) or the shared CB slots.
  */
 struct FabricOilSheen : Feature
 {
@@ -114,7 +116,7 @@ public:
 	Settings settings{};
 
 	// ---------------------------------------------------------------------
-	// GPU constant buffer: 8 float4 = 128 bytes, bound at register b13
+	// GPU preset buffer: 8 float4 = 128 bytes, bound as a structured buffer at t100
 	// ---------------------------------------------------------------------
 	struct alignas(16) CbData
 	{
@@ -132,7 +134,7 @@ public:
 		float4 OilAngleOpacity;
 		// x=FresnelOpacity, y=FresnelBaseOpacity, z=HighlightAmount, w=TimeSec
 		float4 OilOpacityControl;
-		// x=KnitStrength, y=KnitScale, z=KnitRotationRad, w=AOStrength (gate for t104/t107 sampling)
+		// x=KnitStrength, y=KnitScale, z=KnitRotationRad, w=AOStrength (gate for t99/t101 sampling)
 		float4 OilReserved;
 	};
 	STATIC_ASSERT_ALIGNAS_16(CbData);
@@ -143,10 +145,7 @@ public:
 	/** @brief Returns the preset with the given name, or nullptr. */
 	const Preset* FindPreset(const std::string& a_name) const;
 
-	/** @brief Called from State::Draw to bind the active oil CB at b13. */
-	void SetShaderResources();
-
-	/** @brief Binds the attached textures (t104/t107) for a matched pass from the SetupGeometry hook. */
+	/** @brief Binds the preset buffer (t100) and attached textures (t99/t101) from the SetupGeometry hook. */
 	void BindPassTextures();
 
 	/** @brief Called from the SetupGeometry hook to select the preset for the current draw. */
@@ -161,13 +160,13 @@ public:
 	/** @brief Lists image files in Data\Shaders\Stocking\Custom. */
 	void RefreshCustomNormals();
 
-	/** @brief Rebuilds the 8x1 parameter data texture (t104) and custom weave textures (t107) when settings changed. */
+	/** @brief Rebuilds the 8x1 parameter data texture (t99) and custom weave textures (t101) when settings changed. */
 	void SyncPresetTextures();
 
-	/** @brief Loads a preset's custom weave normal into the t107 texture map. */
+	/** @brief Loads a preset's custom weave normal into the t101 texture map. */
 	bool LoadCustomKnit(const Preset& a_preset);
 
-	/** @brief Creates the 8x1 RGBA32F parameter data texture bound at t104. */
+	/** @brief Creates the 8x1 RGBA32F parameter data texture bound at t99. */
 	std::unique_ptr<Texture2D> CreatePresetDataTexture(const Preset& a_preset) const;
 
 private:
@@ -196,8 +195,8 @@ private:
 
 	// Two preallocated buffers: the disabled one is uploaded once and never touched
 	// again, so passes without a matching preset only pay for a pointer swap.
-	std::unique_ptr<ConstantBuffer> oilCB = nullptr;
-	std::unique_ptr<ConstantBuffer> oilCBDisabled = nullptr;
+	std::unique_ptr<StructuredBuffer> oilSB = nullptr;
+	std::unique_ptr<StructuredBuffer> oilSBDisabled = nullptr;
 	CbData currentCB{};
 	bool currentEnabled = false;
 	const Preset* lastUploadedPreset = nullptr;
@@ -230,7 +229,7 @@ private:
 	};
 	std::vector<ArmorEntry> equippedArmors{};
 
-	// Attached textures (t104 parameter data texture, t107 custom weave normal).
+	// Attached textures (t99 parameter data texture, t101 custom weave normal).
 	std::unique_ptr<Texture2D> knitNeutral = nullptr;  // 1x1 neutral normal fallback
 	std::unordered_map<std::string, std::unique_ptr<Texture2D>> presetDataTextures{};
 	std::unordered_map<std::string, std::unique_ptr<Texture2D>> presetKnitTextures{};

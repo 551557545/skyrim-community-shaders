@@ -1,31 +1,25 @@
 #ifndef FABRIC_OIL_SHEEN_HLSLI
 #define FABRIC_OIL_SHEEN_HLSLI
 
-cbuffer FabricOilSheenCB : register(b13)
-{
-	// x=Enabled, y=NormalStrength, z=BaseGain, w=OpacityExponent
-	float4 OilSurface;
-	// x=FineWeight, y=FineRoughness, z=BroadRoughness, w=Anisotropy
-	float4 OilLobes;
-	// x=NativeSpecular(F0), y=Smoothness, z=FiberRotationRad, w=SpecularGain
-	float4 OilOptics;
-	// x=FineReflectionGain, y=BroadReflectionGain, z=BlackDye, w=EnvironmentGain
-	float4 OilFinish;
-	// x=AlphaReflectionPower, y=AlphaReflectionInfluence, z=SpecularAA, w=SuppressEmission
-	float4 OilFabric;
-	// x=EdgeOpacityStrength, y=EdgeOpacityPower, z=EdgeOpacityMaxPath, w=FrontOpacityScale
-	float4 OilAngleOpacity;
-	// x=FresnelOpacity, y=FresnelBaseOpacity, z=HighlightAmount, w=TimeSec
-	float4 OilOpacityControl;
-	// x=KnitStrength, y=KnitScale, z=KnitRotationRad, w=AOStrength (gate for t104/t107 sampling)
-	float4 OilReserved;
-}
+// Per-pass preset constants. Bound as a structured buffer at t100 instead of a constant
+// buffer bank so it cannot collide with LodTerrain or the shared constant buffer slots.
+// Layout (8 float4): 0 OilSurface, 1 OilLobes, 2 OilOptics, 3 OilFinish,
+// 4 OilFabric, 5 OilAngleOpacity, 6 OilOpacityControl, 7 OilReserved.
+StructuredBuffer<float4> OilParams : register(t100);
+#define OilSurface OilParams[0]
+#define OilLobes OilParams[1]
+#define OilOptics OilParams[2]
+#define OilFinish OilParams[3]
+#define OilFabric OilParams[4]
+#define OilAngleOpacity OilParams[5]
+#define OilOpacityControl OilParams[6]
+#define OilReserved OilParams[7]
 
 // Attached textures for the current preset.
-// t104: 8 x 1 RGBA32F parameter data texture; texel 0 = weave strength, scale, rotation (radians), AO strength.
-// t107: custom weave normal map; xy = tangent-space normal, alpha = baked weave AO mask.
-Texture2D<float4> TexOilParams : register(t104);
-Texture2D<float4> TexOilKnit : register(t107);
+// t99: 8 x 1 RGBA32F parameter data texture; texel 0 = weave strength, scale, rotation (radians), AO strength.
+// t101: custom weave normal map; xy = tangent-space normal, alpha = baked weave AO mask.
+Texture2D<float4> TexOilParams : register(t99);
+Texture2D<float4> TexOilKnit : register(t101);
 
 namespace FabricOilSheen
 {
@@ -36,7 +30,7 @@ namespace FabricOilSheen
 		return TexOilParams.SampleLevel(SampColorSampler, float2((a_index + 0.5) / 8.0, 0.5), 0);
 	}
 
-	/** @brief Samples the t104 data texture once per pixel; the CB flags keep texture sampling off when the weave is off. */
+	/** @brief Samples the t99 data texture once per pixel; the buffer flags keep texture sampling off when the weave is off. */
 	float4 SampleWeaveParams()
 	{
 		if (OilReserved.x <= 0.0)
@@ -75,8 +69,8 @@ namespace FabricOilSheen
 			rotSin * knitUv.x + rotCos * knitUv.y);
 	}
 
-	// Adds the tiling weave normal sampled from t107 and outputs the bake AO mask from the same sample.
-	// Mirrors the Stocking weave path: rotation/scale come from the t104 data texture, gradients keep
+	// Adds the tiling weave normal sampled from t101 and outputs the bake AO mask from the same sample.
+	// Mirrors the Stocking weave path: rotation/scale come from the t99 data texture, gradients keep
 	// tiling smooth under a clamped sampler, and the tilt is built in the geometric frame so the weave
 	// never inherits the base normal map's tilt.
 	void ApplyWeaveNormal(inout float3 N, float3 geoN, float3 rawT, float2 uv, float4 params, out float weaveAoMask)
@@ -345,5 +339,14 @@ namespace FabricOilSheen
 		}
 	}
 }
+
+#undef OilSurface
+#undef OilLobes
+#undef OilOptics
+#undef OilFinish
+#undef OilFabric
+#undef OilAngleOpacity
+#undef OilOpacityControl
+#undef OilReserved
 
 #endif
