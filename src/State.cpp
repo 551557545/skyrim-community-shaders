@@ -11,6 +11,7 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
+#include "EngineFixes/LODBlendRingFix.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "FeatureIssues.h"
@@ -362,6 +363,12 @@ void State::SetPostProcessingFallback(bool fallback)
 	sharedDataCB->Update(sharedData);
 }
 
+void State::SetFirstPersonView(bool firstPersonView)
+{
+	sharedData.FirstPersonView = firstPersonView;
+	sharedDataCB->Update(sharedData);
+}
+
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
 	if (GetTonemapOwner() != TonemapOwner::kEffects11)
@@ -426,6 +433,7 @@ void State::Reset()
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
 	LandscapeSeamsFix::GetInstance().Reset();
+	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();
 
 	worldRenderedThisFrame = false;
@@ -636,7 +644,7 @@ void State::Load(bool a_allowReload)
 
 	// Before the layering below, so a newly applied default pack's Baseline and boot toggles take effect this launch.
 	auto packBootToggles = UnifiedPresetCatalog::GetSingleton().ApplyDefaultPackIfNew();
-	UnifiedPresetCatalog::GetSingleton().AutoEnableNewBaselines(defaultSettings, packBootToggles);
+	UnifiedPresetCatalog::GetSingleton().AutoEnableNewBaselines(packBootToggles);
 
 	// Step 3: Layer each feature's settings; the user's edits win over Baseline packs
 	BaselineManager::GetSingleton()->DiscoverFiles();
@@ -1503,9 +1511,10 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
 
-				// MTLandLODBlend draws as MTLand: LOD terrain carries the real landscape layers (Extended
-				// Materials LodTerrain), so loaded terrain no longer fades to the LOD diffuse.
-				if (SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor) == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
+				// LOD terrain that carries the real landscape layers (Extended Materials LodTerrain) matches loaded
+				// terrain, which then draws MTLandLODBlend as MTLand instead of fading to the LOD diffuse.
+				if (globals::features::extendedMaterials.ExtendsTerrainIntoLod() &&
+					SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor) == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
 					a_pixelDescriptor = (a_pixelDescriptor & ~(0x3Fu << 24)) | ((uint32_t)SIE::ShaderCache::LightingShaderTechniques::MTLand << 24);
 
 				if (deferred->deferredPass || a_forceDeferred)
@@ -1709,6 +1718,8 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 					data.WaterData[waterTile] = Util::TryGetWaterData((float)i * 4096.0f, (float)k * 4096.0f);
 				}
 			}
+			const auto eyePosition = Util::GetEyePosition();
+			data.WorldEyePosition = { eyePosition.x, eyePosition.y, eyePosition.z };
 		}
 
 		data.WaterSystemHeight = -RE::NI_INFINITY;

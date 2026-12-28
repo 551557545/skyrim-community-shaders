@@ -756,6 +756,7 @@ namespace Permutations
 		AddLightingShaderDescriptors(SIE::ShaderCache::LightingShaderTechniques::LODObjectHD, lodObjectsFlagValues, result);
 		AddLightingShaderDescriptors(SIE::ShaderCache::LightingShaderTechniques::TreeAnim, treeFlagValues, result);
 		AddLightingShaderDescriptors(SIE::ShaderCache::LightingShaderTechniques::MTLand, landFlagValues, result);
+		AddLightingShaderDescriptors(SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend, landFlagValues, result);
 		return result;
 	}
 
@@ -1733,6 +1734,25 @@ void TruePBR::SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material, b
 	if (HasDisplacementTexture(material)) {
 		shadowState->SetPSTexture(7, material->displacementTexture->rendererTexture);
 	}
+}
+
+const BSLightingShaderMaterialPBR* TruePBR::GetGrassLODMaterial(const RE::BSLightingShaderMaterialBase* lodMaterial, uint32_t pbrFlags)
+{
+	if (!IsMaterialOfType<BSLightingShaderMaterialPBR>(lodMaterial))
+		return nullptr;
+
+	const auto* material = static_cast<const BSLightingShaderMaterialPBR*>(lodMaterial);
+	const auto unused = [pbrFlags](PBRShaderFlags flag) { return (pbrFlags & static_cast<uint32_t>(flag)) == 0; };
+
+	// The white RMAOS placeholder would read as metal.
+	const bool complete = material->normalTexture && material->rmaosTexture &&
+	                      material->rmaosTexture != globals::game::graphicsState->GetRuntimeData().defaultTextureWhite &&
+	                      (unused(PBRShaderFlags::HasFeaturesTexture0) || HasGrassFeaturesTexture0(material)) &&
+	                      (unused(PBRShaderFlags::HasFeaturesTexture1) || HasGrassFeaturesTexture1(material)) &&
+	                      (unused(PBRShaderFlags::HasEmissive) || HasGrassEmissive(material)) &&
+	                      (unused(PBRShaderFlags::HasDisplacement) || HasDisplacementTexture(material));
+
+	return complete ? material : nullptr;
 }
 
 uint32_t TruePBR::GetGrassPBRPixelDescriptor(uint32_t descriptor, uint32_t pbrFlags)

@@ -675,7 +675,7 @@ namespace WetnessEffects
 		float shoreFactor = saturate(1.0 - (wetnessDistToWater / SharedData::wetnessEffectsSettings.ShoreRange));
 		float shoreFactorAlbedo = (worldPosition.z < waterHeight) ? 1.0 : shoreFactor;
 		// LOD land is never wet, so shores dry out over the last SHORE_EDGE_FADE units of the loaded cells.
-		float2 loadedOffset = abs(worldPosition.xy + FrameBuffer::CameraPosAdjust.xy - SharedData::wetnessEffectsSettings.LoadedArea.xy);
+		float2 loadedOffset = abs(worldPosition.xy + SharedData::GetWorldEyePosition().xy - SharedData::wetnessEffectsSettings.LoadedArea.xy);
 		float loadedEdge = SharedData::wetnessEffectsSettings.LoadedArea.z - max(loadedOffset.x, loadedOffset.y);
 		float maxShoreWetness = SharedData::wetnessEffectsSettings.MaxShoreWetness * smoothstep(0.0, SHORE_EDGE_FADE, loadedEdge);
 
@@ -810,13 +810,13 @@ namespace WetnessEffects
 		const float3 L = LightDisk::SpecularDirection(N, V, lightDirection, lightDisk);
 		const float3 H = normalize(V + L);
 
-		float NdotL = clamp(dot(N, L), EPSILON_DOT_CLAMP, 1);
+		float NdotL = saturate(dot(N, L));
 		float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 		float NdotH = saturate(dot(N, H));
 		float VdotH = saturate(dot(V, H));
 
 		float D = BRDF::D_GGX(wetnessState.roughness, NdotH) * LightDisk::GGXNormalization(wetnessState.roughness, lightDisk);
-		float G = BRDF::Vis_SmithJointApprox(wetnessState.roughness, NdotV, NdotL);
+		float G = BRDF::Vis_SmithJointApprox(wetnessState.roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
 		float3 F = BRDF::F_Schlick(wetnessF0, VdotH);
 		float3 wetnessF = F * wetnessStrength;
 
