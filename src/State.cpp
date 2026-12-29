@@ -20,6 +20,8 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
+#include "Features/EyeGlitter.h"
+#include "Features/EyeGlitter/Storage.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
 #include "Features/InteriorSun.h"
@@ -110,9 +112,15 @@ void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
 	constexpr auto hairNormalFlow = static_cast<uint32_t>(ExtraShaderDescriptors::HairNormalFlow);
 	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | hairNormalFlow);
+	// A missing pass or a different texture must not inherit the last override.
+	permutationData.Paint.Enabled = 0;
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	const auto& glitter = globals::features::eyeGlitter;
+	if (glitter.loaded && glitter.HasPaints())
+		glitter.ResolvePaint(a_pass, permutationData.Paint);
 
 	if (HairSpecular::HasNormalFlow(a_pass->shaderProperty))
 		permutationData.ExtraShaderDescriptor |= hairNormalFlow;
@@ -413,6 +421,7 @@ void State::SetGrassFlags(bool sphereNormal, bool pbr)
 void State::Reset()
 {
 	globals::profiler->EndFrame();
+	GlitterPresets::Glitter().Flush();
 
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).

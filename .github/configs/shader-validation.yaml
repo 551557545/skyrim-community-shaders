@@ -181,6 +181,7 @@ file_common_defines:
             - EXTENDED_MATERIALS
             - EXTENDED_TRANSLUCENCY
             - FABRIC_OIL_SHEEN
+            - CS_EYE_GLITTER
         VSHADER:
             - TERRAIN_SHADOWS
             - CS_HAIR

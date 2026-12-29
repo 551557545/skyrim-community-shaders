@@ -709,6 +709,14 @@ namespace SharedData
 		ProceduralSunSettings proceduralSunSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
 		AtmosphericOpticsSettings atmosphericOpticsSettings;
+#	if defined(CS_EYE_GLITTER) && defined(FACEGEN_RGB_TINT) && defined(PSHADER)
+		uint EyeGlitterEnabled;
+		float EyeGlitterBrightness;
+		float EyeGlitterSharpness;
+		float EyeGlitterScatter;
+		float4 EyeGlitterShape;  // angular width, density, twinkle, speed
+		float4 EyeGlitterColor;  // RGB and amount
+#	endif
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);

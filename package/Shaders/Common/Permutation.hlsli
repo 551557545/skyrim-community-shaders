@@ -123,6 +123,15 @@ namespace Permutation
 
 		float MaterialEmissiveMultiplier;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
 		float3 PerShaderPadding;
+#if defined(CS_EYE_GLITTER) && defined(PSHADER) && defined(FACEGEN_RGB_TINT) && !defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDNOISE) && !defined(TREE_ANIM)
+		// b4.c4-c6 mirror State::PermutationCB::Paint for this draw only.
+		uint PaintMode;
+		float PaintBrightness;
+		float PaintSharpness;
+		float PaintScatter;
+		float4 PaintShape;
+		float4 PaintColor;
+#endif
 	};
 
 }

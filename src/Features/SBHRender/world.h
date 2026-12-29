@@ -26,7 +26,7 @@ namespace sbh_cs
 		ID3D11Buffer* source{};
 		ID3D11PixelShader* shader{};
 		ID3D11ShaderResourceView *shadow{}, *cascades{};
-		// Exact copy of CS PerShader (b4). Layout checked in SBHRender.cpp.
+		// Copy of the first 64 bytes of CS PerShader (b4); later features append after it.
 		U32 constants[16]{};
 		ID3D11ShaderResourceView *ao{}, *y{}, *coCg{}, *specular{};
 	};

@@ -52,6 +52,7 @@ struct Skin;
 struct SceneManager;
 struct ProceduralAurora;
 struct AtmosphericOptics;
+struct EyeGlitter;
 
 class State;
 class Deferred;
@@ -159,6 +160,7 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern ProceduralAurora proceduralAurora;
 		extern AtmosphericOptics atmosphericOptics;
+		extern EyeGlitter eyeGlitter;
 
 	}
 

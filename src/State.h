@@ -16,6 +16,7 @@
 
 using json = nlohmann::json;
 
+#include "Features/EyeGlitter/Settings.h"
 #include "SharedData.h"
 #include <FeatureBuffer.h>
 
@@ -537,6 +538,9 @@ public:
 		float MaterialEmissiveMultiplier = 1.0f;
 		float PerShaderPadding[3]{};
 
+		// Append three b4 registers without moving the existing fields.
+		EyeGlitterValues Paint{ 0u };
+
 		bool operator==(const PermutationCB& other) const
 		{
 			return VertexShaderDescriptor == other.VertexShaderDescriptor &&
@@ -546,10 +550,12 @@ public:
 			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
 			       std::equal(std::begin(HeightPyramidSlices), std::end(HeightPyramidSlices), std::begin(other.HeightPyramidSlices)) &&
-			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
+			       MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier &&
+			       Paint.Enabled == other.Paint.Enabled && (!Paint.Enabled || Paint == other.Paint);
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);
+	static_assert(offsetof(PermutationCB, Paint) == 64 && sizeof(PermutationCB) == 112);
 
 	std::unique_ptr<ConstantBuffer> permutationCB;
 

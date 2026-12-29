@@ -44,7 +44,8 @@ namespace
         auto* state = globals::state;
         if (!state->permutationCB)
             return light;
-        static_assert(sizeof(State::PermutationCB) == sizeof(light.constants));
+        // The bridge mirrors only the 64-byte prefix of b4; features may append after it.
+        static_assert(sizeof(State::PermutationCB) >= sizeof(light.constants));
         static_assert(offsetof(State::PermutationCB, ExtraShaderDescriptor) == 2 * sizeof(uint32_t));
         light.source = state->permutationCB->CB();
         if (state->customPixelShader)

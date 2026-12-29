@@ -1136,6 +1136,9 @@ WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNorm
 #	endif
 
 #	include "Common/LightingEval.hlsli"
+#	if defined(CS_EYE_GLITTER)
+#		include "EyeGlitter/EyeGlitter.hlsli"
+#	endif
 
 // The private b4 copy identifies a strand
 // submission. Regular game hair, including the visible cap, has no such bit.
@@ -3338,6 +3341,24 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	worldNormal = baseWorldNormal;
 #	endif
 
+#	if defined(MS_EYE_GLITTER)
+	// Face-paint blending already applies alpha. Do not attenuate it twice.
+	bool msEyeActive = false;
+	MSEyeProfile msEyePaint = (MSEyeProfile)0;
+	float3 msEyeN = worldNormal.xyz;
+	float3 msEyeLight = 0.0;
+	[branch] if (baseColor.a > 0.0 && SharedData::EyeGlitterEnabled != 0 &&
+		(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting) == 0) {
+		uint msEyeMode = MSEyeMode();
+		[branch] if (msEyeMode == 3 || msEyeMode == 4) {
+			msEyePaint = MSEyeGetProfile();
+			msEyeActive = msEyePaint.enabled != 0 && msEyePaint.brightness > 0.0 && msEyePaint.shape.y > 0.0;
+			if (msEyeActive)
+				msEyeN = MSEyeFlakeNormal(uvOriginal, msEyeN, tbnTr, msEyeMode == 4, msEyePaint);
+		}
+	}
+#	endif
+
 	// Directional Lighting
 	DirectContext dirLightContext;
 	DirectLightingOutput dirLightOutput;
@@ -3439,6 +3460,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 
 	lightsDiffuseColor += dirLightOutput.diffuse;
+#	if defined(MS_EYE_GLITTER)
+	[branch] if (msEyeActive)
+		msEyeLight += MSEyeDirect(dirLightContext, msEyeN, msEyePaint);
+#	endif
 	lightsSpecularColor += dirLightOutput.specular;
 #	if defined(FABRIC_OIL_SHEEN_MESH)
 	[branch] if (FabricOilSheen::IsEnabled()) {
@@ -3518,6 +3543,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif
 		}
 		lightsDiffuseColor += pointLightOutput.diffuse;
+#		if defined(MS_EYE_GLITTER)
+		[branch] if (msEyeActive)
+			msEyeLight += MSEyeDirect(pointLightContext, msEyeN, msEyePaint);
+#		endif
 		lightsSpecularColor += pointLightOutput.specular;
 #			if defined(FABRIC_OIL_SHEEN_MESH)
 		[branch] if (FabricOilSheen::IsEnabled()) {
@@ -3686,6 +3715,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 
 		lightsDiffuseColor += pointLightOutput.diffuse;
+#		if defined(MS_EYE_GLITTER)
+		[branch] if (msEyeActive)
+			msEyeLight += MSEyeDirect(pointLightContext, msEyeN, msEyePaint);
+#		endif
 		lightsSpecularColor += pointLightOutput.specular;
 #			if defined(FABRIC_OIL_SHEEN_MESH)
 		[branch] if (FabricOilSheen::IsEnabled()) {
@@ -3964,6 +3997,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float pagePbrScale = lerp(1.0, Color::PBRLightingScale, pagePbrWeight);
 	color.xyz *= pagePbrScale;
 	indirectLobeWeights.diffuse *= pagePbrScale;
+#	endif
+
+#	if defined(MS_EYE_GLITTER)
+	[branch] if (msEyeActive)
+		specularColor += MSEyeFinish(msEyeLight, uvOriginal, baseColor.rgb, msEyePaint);
 #	endif
 
 #	if defined(FABRIC_OIL_SHEEN_MESH)

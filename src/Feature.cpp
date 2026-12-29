@@ -13,6 +13,7 @@
 #include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeGlitter.h"
 #include "Features/FabricOilSheen.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
@@ -296,7 +297,8 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::skin,
 		&globals::features::postProcessing,
 		&globals::features::proceduralAurora,
-		&globals::features::atmosphericOptics
+		&globals::features::atmosphericOptics,
+		&globals::features::eyeGlitter
 	};
 
 	return features;

@@ -11,6 +11,7 @@
 #include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeGlitter.h"
 #include "Features/GrassLighting.h"
 #include "Features/HairSpecular.h"
 #include "Features/SBHRender.h"
@@ -82,5 +83,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::viewAtmosphere.settings,
 		globals::features::proceduralSun.GetCommonBufferData(),
 		globals::features::proceduralAurora.GetCommonBufferData(),
-		globals::features::atmosphericOptics.GetCommonBufferData());
+		globals::features::atmosphericOptics.GetCommonBufferData(),
+		globals::features::eyeGlitter.settings);
 }

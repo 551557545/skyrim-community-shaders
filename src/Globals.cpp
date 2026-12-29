@@ -13,6 +13,7 @@
 #include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/EyeGlitter.h"
 #include "Features/FabricOilSheen.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
@@ -124,6 +125,7 @@ namespace globals
 		PostProcessing postProcessing{};
 		ProceduralAurora proceduralAurora{};
 		AtmosphericOptics atmosphericOptics{};
+		EyeGlitter eyeGlitter{};
 
 		namespace llf
 		{
