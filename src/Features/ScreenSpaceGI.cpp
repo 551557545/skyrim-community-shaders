@@ -1,4 +1,5 @@
 #include "ScreenSpaceGI.h"
+#include "SBHRender.h"
 
 #include <DirectXTex.h>
 
@@ -833,11 +834,17 @@ void ScreenSpaceGI::DrawSSGI()
 	context->CSSetConstantBuffers(5, 1, &sharedDataBuf);
 	context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
 
+	auto* sceneDepth = Util::GetCurrentSceneDepthSRV();
+	auto* sceneDiffuse = REX::W32::AsReal(rts[deferred->forwardRenderTargets[0]].SRV);
+	auto* sceneNormal = REX::W32::AsReal(rts[NORMALROUGHNESS].SRV);
+	auto* sceneMotion = REX::W32::AsReal(rts[RE::RENDER_TARGET::kMOTION_VECTOR].SRV);
+	SBHRender::PrepareGI(sceneDepth, sceneDiffuse, sceneNormal, sceneMotion);
+
 	// prefilter depths
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "SSGI - Prefilter Depths");
 
-		srvs.at(0) = Util::GetCurrentSceneDepthSRV();
+		srvs.at(0) = sceneDepth;
 		for (int i = 0; i < 5; ++i)
 			uavs.at(i) = uavWorkingDepth[i].get();
 
@@ -854,17 +861,17 @@ void ScreenSpaceGI::DrawSSGI()
 		TracyD3D11Zone(globals::state->tracyCtx, "SSGI - Radiance Disocc");
 
 		resetViews();
-		srvs.at(0) = REX::W32::AsReal(rts[deferred->forwardRenderTargets[0]].SRV);
+		srvs.at(0) = sceneDiffuse;
 		srvs.at(1) = texWorkingDepth->srv.get();
-		srvs.at(2) = REX::W32::AsReal(rts[NORMALROUGHNESS].SRV);
+		srvs.at(2) = sceneNormal;
 		srvs.at(3) = texPrevGeo->srv.get();
-		srvs.at(4) = REX::W32::AsReal(rts[RE::RENDER_TARGET::kMOTION_VECTOR].SRV);
+		srvs.at(4) = sceneMotion;
 		srvs.at(5) = texAccumFrames[lastFrameAccumTexIdx]->srv.get();
 		srvs.at(6) = texAo[inputAoTexIdx]->srv.get();
 		srvs.at(7) = texIlY[inputGITexIdx]->srv.get();
 		srvs.at(8) = texIlCoCg[inputGITexIdx]->srv.get();
 		srvs.at(9) = texGiSpecular[inputAoTexIdx]->srv.get();
-		srvs.at(10) = Util::GetCurrentSceneDepthSRV();
+		srvs.at(10) = sceneDepth;
 
 		uavs.at(0) = texRadianceTemp->uav.get();
 		uavs.at(1) = texAccumFrames[!lastFrameAccumTexIdx]->uav.get();
@@ -913,7 +920,7 @@ void ScreenSpaceGI::DrawSSGI()
 		TracyD3D11Zone(globals::state->tracyCtx, "SSGI - Prefilter Normals");
 
 		resetViews();
-		srvs.at(0) = REX::W32::AsReal(rts[NORMALROUGHNESS].SRV);
+		srvs.at(0) = sceneNormal;
 		uavs.at(0) = uavNormal[0].get();
 		uavs.at(1) = uavNormal[1].get();
 		uavs.at(2) = uavNormal[2].get();
@@ -934,7 +941,7 @@ void ScreenSpaceGI::DrawSSGI()
 
 		resetViews();
 		srvs.at(0) = texWorkingDepth->srv.get();
-		srvs.at(1) = REX::W32::AsReal(rts[NORMALROUGHNESS].SRV);
+		srvs.at(1) = sceneNormal;
 		srvs.at(2) = texRadiance->srv.get();
 		srvs.at(3) = texNoise->srv.get();
 		srvs.at(4) = texAccumFrames[lastFrameAccumTexIdx]->srv.get();
@@ -970,7 +977,7 @@ void ScreenSpaceGI::DrawSSGI()
 
 		resetViews();
 		srvs.at(0) = texWorkingDepth->srv.get();
-		srvs.at(1) = REX::W32::AsReal(rts[NORMALROUGHNESS].SRV);
+		srvs.at(1) = sceneNormal;
 		srvs.at(2) = texAccumFrames[lastFrameAccumTexIdx]->srv.get();
 		srvs.at(3) = texIlY[inputGITexIdx]->srv.get();
 		srvs.at(4) = texIlCoCg[inputGITexIdx]->srv.get();

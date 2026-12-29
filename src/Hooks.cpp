@@ -35,6 +35,7 @@
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Upscaling.h"
+#include "Features/SBHRender.h"
 #include "Features/VolumetricLighting.h"
 #include "Features/WindFeature.h"
 #include "Wind.h"
@@ -267,6 +268,7 @@ namespace LightingExtensions
 		{
 			globals::state->UpdateLightingShaderPermutation(pass);
 			func(shader, pass, renderFlags);
+			SBHRender::SetupCap(pass ? pass->geometry : nullptr);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

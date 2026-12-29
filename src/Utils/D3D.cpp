@@ -258,7 +258,7 @@ namespace Util
 		/** @brief True for the targets CreateShaderObject can turn into a shader: only those are read from or written to the cache. */
 		bool IsCacheableTarget(const char* programType)
 		{
-			for (const auto* target : { "ps_5_0", "vs_5_0", "hs_5_0", "ds_5_0", "cs_5_0", "cs_4_0" })
+			for (const auto* target : { "ps_5_0", "vs_5_0", "hs_5_0", "ds_5_0", "gs_5_0", "cs_5_0", "cs_4_0" })
 				if (!_stricmp(programType, target))
 					return true;
 			return false;
@@ -289,6 +289,10 @@ namespace Util
 			} else if (!_stricmp(programType, "ds_5_0")) {
 				ID3D11DomainShader* regShader = nullptr;
 				result = device->CreateDomainShader(code, size, nullptr, &regShader);
+				*shader = regShader;
+			} else if (!_stricmp(programType, "gs_5_0")) {
+				ID3D11GeometryShader* regShader = nullptr;
+				result = device->CreateGeometryShader(code, size, nullptr, &regShader);
 				*shader = regShader;
 			} else if (!_stricmp(programType, "cs_5_0") || !_stricmp(programType, "cs_4_0")) {
 				ID3D11ComputeShader* regShader = nullptr;
@@ -346,6 +350,8 @@ namespace Util
 			macros.push_back({ "HULLSHADER", "" });
 		else if (!_stricmp(ProgramType, "ds_5_0"))
 			macros.push_back({ "DOMAINSHADER", "" });
+		else if (!_stricmp(ProgramType, "gs_5_0"))
+			macros.push_back({ "GEOMETRYSHADER", "" });
 		else if (!_stricmp(ProgramType, "cs_5_0"))
 			macros.push_back({ "COMPUTESHADER", "" });
 		else if (!_stricmp(ProgramType, "cs_4_0"))

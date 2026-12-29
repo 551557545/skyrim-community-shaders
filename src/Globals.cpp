@@ -19,6 +19,7 @@
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
+#include "Features/SBHRender.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -84,6 +85,7 @@ namespace globals
 		LinearLighting linearLighting{};
 		LODBlending lodBlending{};
 		HairSpecular hairSpecular{};
+		SBHRender sbhRender{};
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
 		ProceduralSun proceduralSun{};

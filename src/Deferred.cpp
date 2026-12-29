@@ -20,6 +20,7 @@
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/Upscaling.h"
+#include "Features/SBHRender.h"
 
 #include "Hooks.h"
 
@@ -829,6 +830,7 @@ void Deferred::Hooks::Main_RenderWorld::thunk(bool a1)
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	state->inWorld = true;
 	state->worldRenderedThisFrame = true;
+	SBHRender::World sbhRenderWorld;
 	func(a1);
 
 	state->inWorld = false;

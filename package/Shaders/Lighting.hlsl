@@ -1137,6 +1137,111 @@ WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNorm
 
 #	include "Common/LightingEval.hlsli"
 
+// The private b4 copy identifies a strand
+// submission. Regular game hair, including the visible cap, has no such bit.
+#if defined(HAIR) && !defined(LANDSCAPE)
+namespace SBHLighting
+{
+	static const uint Strand = 1u << 17;
+	static const uint AO = 1u << 18;
+	static const uint DiffuseGI = 1u << 19;
+	static const uint SpecularGI = 1u << 20;
+	static const uint WorldShadow = 1u << 21;
+
+	bool Has(uint flag)
+	{
+		uint flags = Permutation::ExtraShaderDescriptor;
+		return (flags & Strand) != 0 && (flags & flag) != 0;
+	}
+
+#if !defined(DEFERRED)
+	// The main SSGI dispatch already upsampled these to render resolution.
+	// Its SH and colour decoding functions come from DeferredCompositeCS.
+	Texture2D<float4> SsgiAoTexture : register(t117);
+	Texture2D<float4> SsgiYTexture : register(t118);
+	Texture2D<float4> SsgiCoCgTexture : register(t119);
+	Texture2D<float4> SsgiSpecularTexture : register(t120);
+
+	float GetSSGIDiffuseY(float4 ilYSh, float3 normalWS)
+	{
+		return max(0, SphericalHarmonics::FuncProductIntegral(ilYSh, SphericalHarmonics::EvaluateCosineLobe(normalWS)) / Math::PI);
+	}
+
+	/** @brief Bounce color from decoded luma; CoCg is stored at the scale of the diffuse luma. */
+	float3 GetSSGIColor(uint2 pixCoord, float4 ilYSh, float3 normalWS, float ilY)
+	{
+		// Every hit decodes to at least its band 0 share, which bounds the ratio when the normal differs from the GI pass.
+		const float minDiffuseY = max(GetSSGIDiffuseY(ilYSh, 0), EPSILON_DIVISION);
+		const float2 coCg = SsgiCoCgTexture[pixCoord].xy * (ilY / max(GetSSGIDiffuseY(ilYSh, normalWS), minDiffuseY));
+		return max(0, Color::YCoCgToRGB(float3(ilY, coCg)));
+	}
+
+	float3 Diffuse(uint2 pixCoord, float3 normalWS, float3 albedo,
+	               float3 diffuseColor, float3 directionalAmbientColor, out float ssgiAo)
+	{
+		ssgiAo = 1.0;
+		float3 linDiffuseColor = ColorManagement::SceneToLinear(diffuseColor);
+		float3 linAlbedo = ColorManagement::SceneToLinear(saturate(albedo) / Color::PBRLightingScale);
+		// Hair has vertexAO = 1 and the ambient term is still in registers.
+		// No skin masks or reconstruction of the background's ambient are needed.
+		[branch] if (Has(AO)) {
+			ssgiAo = saturate(1.0 - SsgiAoTexture[pixCoord].x);
+			float3 multiBounceSSGIAo = MultiBounceAO(linAlbedo, ssgiAo);
+			float maxScale = 1.0;
+			if (directionalAmbientColor.x > 0.0)
+				maxScale = min(maxScale, diffuseColor.x / directionalAmbientColor.x);
+			if (directionalAmbientColor.y > 0.0)
+				maxScale = min(maxScale, diffuseColor.y / directionalAmbientColor.y);
+			if (directionalAmbientColor.z > 0.0)
+				maxScale = min(maxScale, diffuseColor.z / directionalAmbientColor.z);
+			directionalAmbientColor *= maxScale;
+
+			diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
+			diffuseColor = ColorManagement::SceneColor::ScaleByLinear(diffuseColor, sqrt(multiBounceSSGIAo));
+
+			directionalAmbientColor = ColorManagement::SceneColor::ScaleByLinear(directionalAmbientColor, multiBounceSSGIAo);
+			diffuseColor += directionalAmbientColor;
+			linDiffuseColor = ColorManagement::SceneToLinear(diffuseColor);
+		}
+		[branch] if (Has(DiffuseGI)) {
+			float4 ssgiIlYSh = SsgiYTexture[pixCoord];
+			float3 ssgiIl = GetSSGIColor(pixCoord, ssgiIlYSh, normalWS, GetSSGIDiffuseY(ssgiIlYSh, normalWS));
+			linDiffuseColor += ssgiIl * linAlbedo;
+		}
+		return linDiffuseColor;
+	}
+
+	float3 Specular(uint2 pixCoord, float3 normalWS, float3 V, float roughness,
+	                float ssgiAo, float3 finalIrradiance)
+	{
+		float3 ssgiIlSpecular = 0;
+		ssgiAo = SpecularOcclusion(saturate(dot(normalWS, V)), roughness * roughness, ssgiAo);
+		[branch] if (Has(SpecularGI)) {
+			float4 hq = SsgiSpecularTexture[pixCoord];
+			ssgiAo *= 1.0 - hq.a;
+			ssgiIlSpecular = hq.rgb;
+		} else if (Has(DiffuseGI)) {
+			sh2 lobe = SphericalHarmonics::FauxSpecularLobe(normalWS, V, roughness);
+			float4 ilYSh = SsgiYTexture[pixCoord];
+			float ilY = SphericalHarmonics::FuncProductIntegral(ilYSh, lobe);
+			ssgiIlSpecular = GetSSGIColor(pixCoord, ilYSh, normalWS, ilY);
+		}
+		finalIrradiance = (finalIrradiance * ssgiAo);
+
+		ssgiIlSpecular = Color::RGBToYCoCg(ssgiIlSpecular);
+		if (ssgiIlSpecular.x > 0.0) {
+			ssgiIlSpecular = max(0, Color::YCoCgToRGB(float3(ssgiIlSpecular.x, lerp(ssgiIlSpecular.yz, Color::RGBToYCoCg(finalIrradiance).yz, 0.5))));
+		} else {
+			ssgiIlSpecular = 0;
+		}
+
+		finalIrradiance += ssgiIlSpecular;
+		return finalIrradiance;
+	}
+#endif
+}
+#endif
+
 #	if defined(TRUE_PBR) || defined(PBR_MATO)
 float3 GetPBRVertexColor(float3 vertexColor)
 {
@@ -3097,6 +3202,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float dirFrontContactShadow = 1.0;
 #	endif
 
+#if defined(HAIR) && !defined(LANDSCAPE) && defined(VOLUMETRIC_SHADOWS)
+	const bool strandWorldShadow = SBHLighting::Has(SBHLighting::WorldShadow) &&
+	    inWorld && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0;
+#else
+	const bool strandWorldShadow = false;
+#endif
+	if (strandWorldShadow) {
+		dirDetailedShadow = dirVSMDetailedShadow;
+	} else
 	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
 		dirDetailedShadow *= shadowColor.x;
 		detailedWindowWeight = 1.0;
@@ -3113,7 +3227,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-	if (!SharedData::InInterior) {
+	if (!SharedData::InInterior && !strandWorldShadow) {
 #		if defined(TRUE_PBR)
 		if (thinSurfaceNormals) {
 			float faceLightAngle = dot(thinSurfaceFaceNormal, DirLightDirection);
@@ -3886,6 +4000,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if !defined(DEFERRED)
+#if defined(HAIR) && !defined(LANDSCAPE)
+	float strandAO = 1.0;
+	const bool strandGI = SBHLighting::Has(SBHLighting::AO | SBHLighting::DiffuseGI | SBHLighting::SpecularGI);
+	[branch] if (strandGI) {
+		color.xyz = SBHLighting::Diffuse(uint2(input.Position.xy), ambientNormal, outputAlbedo, color.xyz, directionalAmbientColor, strandAO);
+	} else
+#endif
 	color.xyz = ColorManagement::SceneToLinear(color.xyz);
 	color.xyz += specularColor;
 	float3 specularNormal = worldNormal;
@@ -3899,6 +4020,23 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	    || any(wetnessReflectance > 0)
 #		endif
 	)
+#if defined(HAIR) && !defined(LANDSCAPE)
+	{
+		float3 strandIrradiance;
+#		if defined(DYNAMIC_CUBEMAPS)
+#			if defined(SKYLIGHTING)
+		strandIrradiance = DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(specularNormal, viewDirection, material.Roughness, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut);
+#			else
+		strandIrradiance = DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(specularNormal, viewDirection, material.Roughness, input.WorldPosition.xyz);
+#			endif
+#		else
+		strandIrradiance = directionalAmbientColor;
+#		endif
+		[branch] if (strandGI)
+			strandIrradiance = SBHLighting::Specular(uint2(input.Position.xy), ambientNormal, viewDirection, material.Roughness, strandAO, strandIrradiance);
+		color.xyz += indirectLobeWeights.specular * strandIrradiance;
+	}
+#else
 #		if defined(DYNAMIC_CUBEMAPS)
 #			if defined(SKYLIGHTING)
 		color.xyz += indirectLobeWeights.specular * DynamicCubemaps::GetDynamicCubemapSpecularIrradiance(specularNormal, viewDirection, material.Roughness, input.WorldPosition.xyz, skylightingSpecularSH, skylightingSpecularFadeOut);
@@ -3908,6 +4046,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 		color.xyz += indirectLobeWeights.specular * directionalAmbientColor;
 #		endif
+#endif
 #	endif
 
 #	if defined(PBR_MATO)

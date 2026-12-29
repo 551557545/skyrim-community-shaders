@@ -1,6 +1,7 @@
 #include "FeatureBuffer.h"
 
 #include <array>
+#include <type_traits>
 
 #include "Features/AtmosphericOptics.h"
 #include "Features/CloudShadows.h"
@@ -12,6 +13,7 @@
 #include "Features/ExtendedTranslucency.h"
 #include "Features/GrassLighting.h"
 #include "Features/HairSpecular.h"
+#include "Features/SBHRender.h"
 #include "Features/IBL.h"
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
@@ -39,12 +41,15 @@ std::pair<unsigned char*, size_t> _GetFeatureBufferData(Ts... feat_datas)
 	constexpr size_t totalSize = (... + sizeof(Ts));
 	alignas(16) static thread_local std::array<unsigned char, totalSize> storage;
 	size_t offset = 0;
+	size_t hairOffset = totalSize;
 
 	([&] {
 		*reinterpret_cast<decltype(feat_datas)*>(storage.data() + offset) = feat_datas;
+		if constexpr (std::is_same_v<decltype(feat_datas), HairSpecular::Settings>) hairOffset = offset;
 		offset += sizeof(decltype(feat_datas));
 	}(),
 		...);
+	SBHRender::CaptureSettings(storage.data(), storage.size(), hairOffset);
 
 	return std::make_pair(storage.data(), storage.size());
 }
