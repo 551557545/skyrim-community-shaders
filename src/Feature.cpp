@@ -20,7 +20,6 @@
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
 #include "Features/HairSpecular.h"
-#include "Features/SBHRender.h"
 #include "Features/IBL.h"
 #include "Features/InteriorSun.h"
 #include "Features/LODBlending.h"
@@ -272,7 +271,6 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::viewAtmosphere,
 		&globals::features::lodBlending,
 		&globals::features::hairSpecular,
-		&globals::features::sbhRender,
 		&globals::features::interiorSun,
 		&globals::features::proceduralSun,
 		&globals::features::terrainVariation,
